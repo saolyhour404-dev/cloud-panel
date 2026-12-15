@@ -11,6 +11,16 @@ docker compose logs --tail=100 api queue scheduler ws-gateway agent dashboard tr
 - Queue must be running (`queue` container) for deployments/provisioning/backups to leave `queued`.
 - Scheduler must be running (`scheduler` container) for node heartbeats, certificate sync and scheduled backups. Without it nodes go offline after `AGENT_OFFLINE_AFTER` seconds and deployments are refused as stale.
 
+## Installation / containers fail immediately after upload from Windows
+
+| Symptom | Cause / fix |
+|---|---|
+| `install.sh: set: pipefail: invalid option name` | `install.sh` has Windows CRLF line endings. Run `sed -i 's/\r$//' install.sh` and re-run. |
+| `api` container exits after a few seconds, `docker compose logs api` is empty or shows `api-entrypoint: no such file or directory` | CRLF line endings in repository files (entrypoint, Dockerfiles, nginx config). The installer now normalizes the checkout automatically; fix an existing copy with `grep -rIl $'\r' . --exclude-dir=.git --exclude-dir=data --exclude-dir=logs \| xargs -r sed -i 's/\r$//'` then `docker compose build --no-cache api && docker compose up -d`. |
+| Prevent CRLF on upload | Create the upload archive with `git -c core.autocrlf=false archive --format=tar.gz -o cloud-panel.tar.gz HEAD`; `.gitattributes` enforces LF for all text files. |
+
+Check inside the built image: `docker run --rm --entrypoint head cloud-panel-api:latest -n 1 /usr/local/bin/api-entrypoint | cat -A` should show `#!/bin/sh$` (no `^M`).
+
 ## Login and sessions
 
 | Symptom | Cause / fix |

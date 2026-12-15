@@ -381,6 +381,25 @@ resolve_source() {
 }
 
 # ---------------------------------------------------------------------------
+# Line endings
+# ---------------------------------------------------------------------------
+# Files edited/copied on Windows can arrive with CRLF line endings. A CRLF
+# shell script breaks with errors like "set: pipefail: invalid option name"
+# and makes the api-entrypoint container exit immediately. Strip CR from all
+# text files in the checkout before building anything.
+normalize_line_endings() {
+  local files
+  files="$(grep -rIl $'\r' "$APP_DIR" \
+    --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=vendor \
+    --exclude-dir=data --exclude-dir=logs --exclude=.env 2>/dev/null || true)"
+  [ -n "$files" ] || return 0
+  printf '%s\n' "$files" | while IFS= read -r file; do
+    [ -n "$file" ] && sed -i 's/\r$//' "$file" || true
+  done
+  log "Normalized Windows (CRLF) line endings in repository files"
+}
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 install_packages
@@ -389,6 +408,7 @@ if [ "$NO_START" != "1" ]; then
 fi
 resolve_source
 cd "$APP_DIR"
+normalize_line_endings
 
 ENV_FILE="$APP_DIR/.env"
 EXISTING=0
