@@ -6,6 +6,8 @@
 **/.turbo
 **/coverage
 apps/api/vendor
+apps/api/bootstrap/cache/*.php
+apps/api/.phpunit.cache
 apps/api/storage/logs/*
 apps/api/storage/framework/cache/*
 apps/api/storage/framework/sessions/*

@@ -1,0 +1,587 @@
+'use client';
+
+import * as React from 'react';
+import Link from 'next/link';
+import { toast } from 'sonner';
+import {
+  AlertTriangle, CheckCircle2, Globe2, Loader2, Plus, RefreshCw, Settings2, ShieldCheck, Trash2,
+} from 'lucide-react';
+import { getErrorMessage } from '@cloud-panel/shared';
+import type { CloudflareAccount, CloudflareZone, Domain, Project } from '@cloud-panel/types';
+import { ApiError, cloudflareApi, domainsApi } from '@/lib/api';
+import { Button } from '@/components/ui/button';
+import { Badge, StatusBadge } from '@/components/ui/badge';
+import { Field, Input, NativeSelect, Switch } from '@/components/ui/forms';
+import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/overlays';
+import { CopyButton } from '@/components/shared';
+
+export type DomainPropagation = {
+  txt_name: string;
+  txt_value: string;
+  txt_verified: boolean;
+  txt_found: string[];
+  expected: string | null;
+  observed: string[];
+  routing_ok: boolean;
+  routing_matches_target?: boolean;
+  wildcard: boolean;
+};
+
+export type DomainWithExtra = Domain & {
+  dns_target_resolved?: string | null;
+  dns_target?: string | null;
+  is_internal?: boolean;
+  propagation?: DomainPropagation;
+  dns_instructions?: string[];
+};
+
+export function domainErrorText(error: unknown): string {
+  if (error instanceof ApiError) return Object.values(error.errors)[0]?.[0] || error.message;
+  return getErrorMessage(error);
+}
+
+export function certBadge(domain: DomainWithExtra) {
+  if (!domain.ssl_enabled) return <StatusBadge label="HTTP only" tone="neutral" />;
+  const cert = domain.certificate;
+  if (!cert) return <StatusBadge label={domain.verified_at ? 'SSL pending' : 'Awaiting verification'} tone={domain.verified_at ? 'warning' : 'neutral'} />;
+  const tone = cert.status === 'active' ? 'success' : cert.status === 'internal' ? 'info' : cert.status === 'expired' ? 'danger' : 'warning';
+  const label = cert.status === 'active' ? 'SSL active' : cert.status === 'internal' ? 'Internal HTTP' : cert.status === 'expired' ? 'SSL expired' : cert.status === 'expiring' ? 'Renewing soon' : cert.status === 'error' ? 'SSL error' : 'SSL pending';
+  return <StatusBadge label={label} tone={tone} pulse={cert.status === 'pending'} />;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Add domain                                                                 */
+/* -------------------------------------------------------------------------- */
+
+type AddForm = {
+  project_id: string;
+  host: string;
+  target_port: string;
+  type: Domain['type'];
+  dns_mode: 'manual' | 'cloudflare';
+  cloudflare_account_id: string;
+  cloudflare_zone_id: string;
+  dns_target: string;
+  ssl_enabled: boolean;
+  redirect_https: boolean;
+  websocket: boolean;
+  proxied: boolean;
+  path_prefix: string;
+  redirect_to: string;
+  health_path: string;
+};
+
+const EMPTY_ADD_FORM: AddForm = {
+  project_id: '', host: '', target_port: '', type: 'custom', dns_mode: 'manual', cloudflare_account_id: '', cloudflare_zone_id: '',
+  dns_target: '', ssl_enabled: true, redirect_https: true, websocket: true, proxied: false, path_prefix: '', redirect_to: '', health_path: '',
+};
+
+export function AddDomainDialog({
+  open, onOpenChange, projects, accounts, defaultTarget, initialProjectId, initialHost, onCreated,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  projects: Project[];
+  accounts: CloudflareAccount[];
+  defaultTarget: string;
+  initialProjectId?: string;
+  initialHost?: string;
+  onCreated: (domain: DomainWithExtra, message: string) => void;
+}) {
+  const [form, setForm] = React.useState<AddForm>(EMPTY_ADD_FORM);
+  const [zones, setZones] = React.useState<CloudflareZone[]>([]);
+  const [zonesLoading, setZonesLoading] = React.useState(false);
+  const [showAdvanced, setShowAdvanced] = React.useState(false);
+  const [submitting, setSubmitting] = React.useState(false);
+  const selectedProject = projects.find((p) => p.id === form.project_id);
+  const set = <K extends keyof AddForm>(key: K, value: AddForm[K]) => setForm((f) => ({ ...f, [key]: value }));
+
+  React.useEffect(() => {
+    if (!open) return;
+    const project = projects.find((p) => p.id === initialProjectId);
+    setForm({
+      ...EMPTY_ADD_FORM,
+      project_id: initialProjectId || '',
+      host: (initialHost || '').toLowerCase(),
+      dns_target: defaultTarget,
+      target_port: project ? String(project.port) : '',
+      health_path: project?.health_path || '',
+    });
+    setZones([]);
+    setShowAdvanced(false);
+  }, [open, defaultTarget, initialProjectId, initialHost, projects]);
+
+  const projectChange = (id: string) => {
+    const project = projects.find((p) => p.id === id);
+    setForm((f) => ({ ...f, project_id: id, target_port: project ? String(project.port) : '', health_path: project?.health_path || '' }));
+  };
+
+  const accountChange = async (id: string) => {
+    set('cloudflare_account_id', id);
+    set('cloudflare_zone_id', '');
+    setZones([]);
+    if (!id) return;
+    setZonesLoading(true);
+    try {
+      const list = await cloudflareApi.zones(id);
+      setZones(list);
+      const host = form.host.trim().toLowerCase();
+      const match = host ? list.find((z) => host === z.name || host.endsWith(`.${z.name}`)) : undefined;
+      if (match) set('cloudflare_zone_id', match.id);
+      else if (list.length === 1) set('cloudflare_zone_id', list[0].id);
+    } catch (error) {
+      toast.error(domainErrorText(error));
+    } finally {
+      setZonesLoading(false);
+    }
+  };
+
+  const dnsModeChange = async (mode: AddForm['dns_mode']) => {
+    set('dns_mode', mode);
+    if (mode === 'cloudflare' && !form.cloudflare_account_id) {
+      const active = accounts.find((a) => a.status === 'active');
+      if (active) await accountChange(active.id);
+    }
+  };
+
+  React.useEffect(() => {
+    if (form.dns_mode !== 'cloudflare' || !form.cloudflare_account_id || zones.length === 0 || form.cloudflare_zone_id) return;
+    const host = form.host.trim().toLowerCase();
+    const match = host ? zones.find((z) => host === z.name || host.endsWith(`.${z.name}`)) : undefined;
+    if (match) set('cloudflare_zone_id', match.id);
+  }, [form.dns_mode, form.cloudflare_account_id, form.cloudflare_zone_id, form.host, zones]);
+
+  const submit = async () => {
+    if (!form.project_id || !form.host.trim()) { toast.error('Choose a project and enter a hostname'); return; }
+    if (form.dns_mode === 'cloudflare' && (!form.cloudflare_account_id || !form.cloudflare_zone_id)) { toast.error('Select a Cloudflare account and zone'); return; }
+    setSubmitting(true);
+    try {
+      const payload: Record<string, unknown> = {
+        project_id: form.project_id, host: form.host.trim(), type: form.type,
+        target_port: form.target_port ? Number(form.target_port) : selectedProject?.port,
+        dns_mode: form.dns_mode, ssl_enabled: form.ssl_enabled, redirect_https: form.redirect_https, websocket: form.websocket,
+        dns_target: form.dns_target.trim() || null,
+        path_prefix: form.path_prefix.trim() || null, redirect_to: form.redirect_to.trim() || null, health_path: form.health_path.trim() || null,
+      };
+      if (form.dns_mode === 'cloudflare') { payload.cloudflare_account_id = form.cloudflare_account_id; payload.cloudflare_zone_id = form.cloudflare_zone_id; payload.proxied = form.proxied; }
+      const res = await domainsApi.create(payload);
+      onCreated(res.data as DomainWithExtra, res.message);
+    } catch (error) {
+      toast.error(domainErrorText(error));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent size="lg">
+        <DialogHeader>
+          <DialogTitle>Add a domain</DialogTitle>
+          <DialogDescription>Connect a domain to a project. When its DNS points at this server, routing activates immediately and Traefik requests a Let&apos;s Encrypt certificate automatically.</DialogDescription>
+        </DialogHeader>
+        <DialogBody className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Project" htmlFor="dom-project" required>
+              <NativeSelect id="dom-project" value={form.project_id} onChange={(e) => projectChange(e.target.value)}>
+                <option value="">Select a project…</option>
+                {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </NativeSelect>
+            </Field>
+            <Field label="Domain or subdomain" htmlFor="dom-host" required hint="No https:// or path. Wildcards like *.example.com are supported.">
+              <Input id="dom-host" className="font-mono text-[12.5px]" placeholder="app.example.com" value={form.host} onChange={(e) => set('host', e.target.value.toLowerCase())} />
+            </Field>
+            <Field label="Route to container port" htmlFor="dom-port" hint="Defaults to the project's port."><Input id="dom-port" type="number" placeholder={String(selectedProject?.port || 3000)} value={form.target_port} onChange={(e) => set('target_port', e.target.value)} /></Field>
+            <Field label="Domain type" htmlFor="dom-type"><NativeSelect id="dom-type" value={form.type} onChange={(e) => set('type', e.target.value as Domain['type'])}><option value="custom">Custom domain</option><option value="subdomain">Subdomain</option><option value="alias">Alias</option><option value="wildcard">Wildcard</option></NativeSelect></Field>
+            <Field label="DNS management" htmlFor="dom-dns" className="sm:col-span-2" hint="Cloudflare API creates/verifies records automatically when a scoped account is connected.">
+              <NativeSelect id="dom-dns" value={form.dns_mode} onChange={(e) => void dnsModeChange(e.target.value as AddForm['dns_mode'])}>
+                <option value="manual">Manual DNS — point an A record at this server</option>
+                <option value="cloudflare">Cloudflare API — create DNS records automatically</option>
+              </NativeSelect>
+            </Field>
+            {form.dns_mode === 'cloudflare' ? (
+              <>
+                <Field label="Cloudflare account" htmlFor="dom-cf-account" required>
+                  <NativeSelect id="dom-cf-account" value={form.cloudflare_account_id} onChange={(e) => void accountChange(e.target.value)}>
+                    <option value="">Select account…</option>
+                    {accounts.filter((a) => a.status === 'active').map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                  </NativeSelect>
+                </Field>
+                <Field label="Cloudflare zone" htmlFor="dom-cf-zone" required hint={zonesLoading ? 'Loading zones from Cloudflare…' : 'Only zones visible to the scoped token are listed.'}>
+                  <NativeSelect id="dom-cf-zone" value={form.cloudflare_zone_id} onChange={(e) => set('cloudflare_zone_id', e.target.value)} disabled={!form.cloudflare_account_id || zonesLoading}>
+                    <option value="">{zonesLoading ? 'Loading…' : 'Select zone…'}</option>
+                    {zones.map((z) => <option key={z.id} value={z.id}>{z.name}</option>)}
+                  </NativeSelect>
+                </Field>
+              </>
+            ) : null}
+            <Field label="DNS target (origin)" htmlFor="dom-target" hint="Public IP or hostname of this server. Pre-filled from panel defaults; override per domain if needed." className={form.dns_mode === 'manual' ? 'sm:col-span-2' : ''}>
+              <Input id="dom-target" className="font-mono text-[12.5px]" placeholder="203.0.113.10 or origin.example.com" value={form.dns_target} onChange={(e) => set('dns_target', e.target.value)} />
+            </Field>
+            {form.dns_mode === 'cloudflare' ? (
+              <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface-2/40 p-3 sm:col-span-2">
+                <span><span className="block text-[13px] font-medium">Proxy through Cloudflare</span><span className="block text-[11.5px] text-muted-foreground">Orange cloud. Use Full (strict) TLS once the origin certificate is issued. Leave off for direct Let&apos;s Encrypt validation.</span></span>
+                <Switch id="dom-proxied" checked={form.proxied} onCheckedChange={(v) => set('proxied', v)} />
+              </label>
+            ) : null}
+            <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface-2/40 p-3.5 sm:col-span-2">
+              <span><span className="block text-[13px] font-medium">Automatic HTTPS (Let&apos;s Encrypt)</span><span className="block text-xs text-muted-foreground">Public domains get a trusted certificate through Traefik. Internal hosts (*.test, *.localhost, *.internal) stay HTTP-only.</span></span>
+              <Switch checked={form.ssl_enabled} onCheckedChange={(v) => set('ssl_enabled', v)} />
+            </label>
+            <button type="button" onClick={() => setShowAdvanced((v) => !v)} className="flex w-fit items-center gap-1.5 text-xs font-medium text-primary transition-colors hover:text-primary/80 sm:col-span-2">
+              <Settings2 className="size-3.5" /> {showAdvanced ? 'Hide' : 'Show'} vhost options (redirects, path prefix, health check)
+            </button>
+            {showAdvanced ? (
+              <div className="grid gap-4 rounded-xl border border-border bg-surface-2/30 p-4 sm:col-span-2 sm:grid-cols-2">
+                <Field label="Forward this domain to" htmlFor="dom-redirect" className="sm:col-span-2" hint="Optional. Visitors are redirected instead of reaching the project (e.g. https://example.com)."><Input id="dom-redirect" placeholder="https://example.com" value={form.redirect_to} onChange={(e) => set('redirect_to', e.target.value)} /></Field>
+                <Field label="Path prefix" htmlFor="dom-prefix" hint="Optional. Only route requests below this path."><Input id="dom-prefix" className="font-mono" placeholder="/app" value={form.path_prefix} onChange={(e) => set('path_prefix', e.target.value)} /></Field>
+                <Field label="Health check path" htmlFor="dom-health"><Input id="dom-health" className="font-mono" placeholder={selectedProject?.health_path || '/'} value={form.health_path} onChange={(e) => set('health_path', e.target.value)} /></Field>
+                <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-card p-3"><span><span className="block text-[13px] font-medium">Redirect HTTP → HTTPS</span><span className="block text-xs text-muted-foreground">When TLS is enabled</span></span><Switch checked={form.redirect_https} onCheckedChange={(v) => set('redirect_https', v)} /></label>
+                <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-card p-3"><span><span className="block text-[13px] font-medium">WebSocket support</span><span className="block text-xs text-muted-foreground">Enabled by Traefik</span></span><Switch checked={form.websocket} onCheckedChange={(v) => set('websocket', v)} /></label>
+              </div>
+            ) : null}
+          </div>
+        </DialogBody>
+        <DialogFooter>
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button loading={submitting} disabled={!form.project_id || !form.host.trim()} onClick={() => void submit()}><Plus /> Add domain</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Edit vhost & HTTPS                                                          */
+/* -------------------------------------------------------------------------- */
+
+type HeaderRow = { name: string; value: string };
+
+export function EditDomainDialog({
+  open, onOpenChange, domain, onUpdated,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  domain: DomainWithExtra | null;
+  onUpdated: (domain: DomainWithExtra, message: string) => void;
+}) {
+  const [targetPort, setTargetPort] = React.useState('');
+  const [sslEnabled, setSslEnabled] = React.useState(true);
+  const [redirectHttps, setRedirectHttps] = React.useState(true);
+  const [pathPrefix, setPathPrefix] = React.useState('');
+  const [redirectTo, setRedirectTo] = React.useState('');
+  const [healthPath, setHealthPath] = React.useState('');
+  const [dnsTarget, setDnsTarget] = React.useState('');
+  const [headers, setHeaders] = React.useState<HeaderRow[]>([]);
+  const [submitting, setSubmitting] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!open || !domain) return;
+    setTargetPort(String(domain.target_port));
+    setSslEnabled(Boolean(domain.ssl_enabled));
+    setRedirectHttps(Boolean(domain.redirect_https));
+    setPathPrefix(domain.path_prefix || '');
+    setRedirectTo(domain.redirect_to || '');
+    setHealthPath(domain.health_path || '');
+    setDnsTarget((domain as DomainWithExtra).dns_target || '');
+    setHeaders(Object.entries(domain.custom_headers || {}).map(([name, value]) => ({ name, value: String(value) })));
+  }, [open, domain]);
+
+  const setHeader = (index: number, key: keyof HeaderRow, value: string) => setHeaders((rows) => rows.map((row, i) => (i === index ? { ...row, [key]: value } : row)));
+
+  const submit = async () => {
+    if (!domain) return;
+    const port = Number(targetPort);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) { toast.error('Enter a container port between 1 and 65535'); return; }
+    if (redirectTo.trim()) {
+      try {
+        const url = new URL(redirectTo.trim());
+        if (!['http:', 'https:'].includes(url.protocol)) throw new Error('scheme');
+      } catch {
+        toast.error('Forward URL must start with http:// or https://');
+        return;
+      }
+    }
+    const headerMap: Record<string, string> = {};
+    for (const row of headers) {
+      const name = row.name.trim();
+      if (!name) continue;
+      if (!/^[A-Za-z0-9-]{1,64}$/.test(name)) { toast.error(`Invalid header name "${name}" (letters, digits and hyphens only).`); return; }
+      headerMap[name] = row.value.replace(/[\r\n]/g, '');
+    }
+    setSubmitting(true);
+    try {
+      const payload: Record<string, unknown> = {
+        target_port: port,
+        ssl_enabled: sslEnabled,
+        redirect_https: redirectHttps,
+        path_prefix: pathPrefix.trim() || null,
+        redirect_to: redirectTo.trim() || null,
+        health_path: healthPath.trim() || null,
+        custom_headers: headerMap,
+        dns_target: dnsTarget.trim() || null,
+      };
+      const res = await domainsApi.update(domain.id, payload);
+      onUpdated(res.data as DomainWithExtra, res.message);
+    } catch (error) {
+      toast.error(domainErrorText(error));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent size="lg">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2"><Settings2 className="size-4 text-primary" /> Edit vhost &amp; HTTPS</DialogTitle>
+          <DialogDescription>
+            {domain ? <><span className="font-mono text-foreground">{domain.host}</span> → container port {domain.target_port}. Changes are applied to the live container without downtime through Traefik.</> : null}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogBody className="space-y-5">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Target container port" htmlFor="edit-port" required hint="The port your app listens on inside the container.">
+              <Input id="edit-port" type="number" value={targetPort} onChange={(e) => setTargetPort(e.target.value)} />
+            </Field>
+            <Field label="Path prefix" htmlFor="edit-prefix" hint="Optional. Only route requests below this path (e.g. /app).">
+              <Input id="edit-prefix" className="font-mono" placeholder="/" value={pathPrefix} onChange={(e) => setPathPrefix(e.target.value)} />
+            </Field>
+            <Field label="Forward this domain to" htmlFor="edit-redirect" className="sm:col-span-2" hint="Optional. Redirect all traffic instead of reaching the project.">
+              <Input id="edit-redirect" placeholder="https://example.com" value={redirectTo} onChange={(e) => setRedirectTo(e.target.value)} />
+            </Field>
+            <Field label="Health check path" htmlFor="edit-health" hint="Optional. Traefik checks this path for container health.">
+              <Input id="edit-health" className="font-mono" placeholder={domain?.health_path || '/'} value={healthPath} onChange={(e) => setHealthPath(e.target.value)} />
+            </Field>
+            <Field label="DNS origin target" htmlFor="edit-dns-target" hint="Public IP or hostname of the node. Changing this re-verifies the domain.">
+              <Input id="edit-dns-target" className="font-mono" placeholder="203.0.113.10" value={dnsTarget} onChange={(e) => setDnsTarget(e.target.value)} />
+            </Field>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface-2/40 p-3.5">
+              <span><span className="block text-[13px] font-medium">Automatic HTTPS (TLS)</span><span className="block text-xs text-muted-foreground">Let&apos;s Encrypt certificate via Traefik. Disable for HTTP-only.</span></span>
+              <Switch checked={sslEnabled} onCheckedChange={setSslEnabled} />
+            </label>
+            <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface-2/40 p-3.5">
+              <span><span className="block text-[13px] font-medium">Force HTTPS</span><span className="block text-xs text-muted-foreground">Redirect HTTP traffic to HTTPS when TLS is enabled.</span></span>
+              <Switch checked={redirectHttps} onCheckedChange={setRedirectHttps} />
+            </label>
+          </div>
+
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <p className="text-[13px] font-medium">Custom response headers</p>
+                <p className="text-xs text-muted-foreground">Add headers Traefik returns with every response for this vhost (for example HSTS, X-Frame-Options or CORS).</p>
+              </div>
+              <Button type="button" variant="secondary" size="xs" onClick={() => setHeaders((rows) => [...rows, { name: '', value: '' }])}><Plus /> Add header</Button>
+            </div>
+            {headers.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground">No custom response headers.</p>
+            ) : (
+              <div className="space-y-2">
+                {headers.map((row, index) => (
+                  <div key={index} className="grid gap-2 sm:grid-cols-[1fr_1.4fr_auto]">
+                    <Input aria-label="Header name" placeholder="X-Frame-Options" className="font-mono text-[12.5px]" value={row.name} onChange={(e) => setHeader(index, 'name', e.target.value)} />
+                    <Input aria-label="Header value" placeholder="SAMEORIGIN" className="font-mono text-[12.5px]" value={row.value} onChange={(e) => setHeader(index, 'value', e.target.value)} />
+                    <Button type="button" variant="ghost" size="icon" aria-label="Remove header" onClick={() => setHeaders((rows) => rows.filter((_, i) => i !== index))}><Trash2 /></Button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </DialogBody>
+        <DialogFooter>
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button loading={submitting} onClick={() => void submit()}><ShieldCheck /> Save vhost</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Quick connect domain from a project                                         */
+/* -------------------------------------------------------------------------- */
+
+export function ConnectDomainDialog({
+  open, onOpenChange, project, onChanged,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  project: { id: string; name: string; port: number; health_path?: string | null };
+  onChanged: () => void;
+}) {
+  const [host, setHost] = React.useState('');
+  const [busy, setBusy] = React.useState<'create' | 'verify' | null>(null);
+  const [domain, setDomain] = React.useState<DomainWithExtra | null>(null);
+  const [message, setMessage] = React.useState<string | null>(null);
+  const [error, setError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (!open) return;
+    setHost('');
+    setBusy(null);
+    setDomain(null);
+    setMessage(null);
+    setError(null);
+  }, [open]);
+
+  const verify = async (target: DomainWithExtra) => {
+    setBusy('verify');
+    setError(null);
+    try {
+      const res = await domainsApi.verify(target.id);
+      const verified = res.data as DomainWithExtra;
+      setDomain(verified);
+      setMessage(res.message);
+      onChanged();
+      if (verified.verified_at) toast.success('Domain connected', { description: verified.ssl_enabled ? 'HTTPS certificate requested — it activates automatically once issued.' : 'Routing is active over HTTP.' });
+      else { toast.info('Still waiting for DNS', { description: 'Update the DNS record and verify again.' }); void refreshDetail(verified.id); }
+    } catch (err) {
+      const text = domainErrorText(err);
+      setError(text);
+      try { const fresh = await domainsApi.get(target.id); setDomain(fresh as DomainWithExtra); } catch { /* keep existing */ }
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const refreshDetail = async (id: string) => {
+    try { const fresh = await domainsApi.get(id); setDomain(fresh as DomainWithExtra); } catch { /* ignore */ }
+  };
+
+  const connect = async () => {
+    const value = host.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+    if (!value) { setError('Enter a domain such as app.example.com'); return; }
+    if (!/^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$/.test(value)) { setError('Enter a valid hostname without https:// or path, e.g. app.example.com'); return; }
+    setBusy('create');
+    setError(null);
+    setMessage(null);
+    try {
+      const res = await domainsApi.create({
+        project_id: project.id,
+        host: value,
+        type: value.startsWith('*.') ? 'wildcard' : 'custom',
+        target_port: project.port,
+        dns_mode: 'manual',
+        ssl_enabled: true,
+        redirect_https: true,
+        websocket: true,
+        health_path: project.health_path || null,
+      });
+      const created = res.data as DomainWithExtra;
+      setDomain(created);
+      setMessage(res.message);
+      onChanged();
+      if (created.verified_at) {
+        toast.success('Domain connected', { description: 'Routing is active and your HTTPS certificate is being requested.' });
+      } else {
+        toast.info('Domain saved', { description: 'Point its DNS record at this server, then verify again.' });
+      }
+    } catch (err) {
+      setError(domainErrorText(err));
+      setBusy(null);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const propagation = domain?.propagation;
+  const target = propagation?.expected || domain?.dns_target_resolved || (domain?.dns_target ?? '') || 'your server public IP';
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent size="md">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2"><Globe2 className="size-4 text-primary" /> Connect a domain</DialogTitle>
+          <DialogDescription>Make <span className="font-medium text-foreground">{project.name}</span> public with automatic Let&apos;s Encrypt HTTPS. Point the domain&apos;s DNS A record at this server; if it already resolves here, routing activates immediately.</DialogDescription>
+        </DialogHeader>
+        <DialogBody className="space-y-4">
+          {!domain ? (
+            <>
+              <Field label="Domain or subdomain" htmlFor="connect-domain" required hint="Examples: app.example.com, shop.example.com or www.example.com. No https:// or path.">
+                <Input id="connect-domain" className="h-10 font-mono text-[13px]" placeholder="app.example.com" value={host} onChange={(e) => setHost(e.target.value.toLowerCase())} autoFocus />
+              </Field>
+              <div className="rounded-xl border border-border bg-surface-2/40 p-3.5 text-xs leading-relaxed text-muted-foreground">
+                <p className="flex items-center gap-1.5 font-medium text-foreground"><ShieldCheck className="size-3.5 text-success" /> What happens automatically</p>
+                <ul className="mt-1.5 space-y-1">
+                  <li>• A Traefik vhost routes the domain to container port <span className="font-mono text-foreground">{project.port}</span>.</li>
+                  <li>• HTTP is redirected to HTTPS and Let&apos;s Encrypt issues the certificate.</li>
+                  <li>• WebSockets are supported and you can edit the vhost later (redirects, path prefix, custom headers).</li>
+                </ul>
+              </div>
+              {error ? <div className="flex items-start gap-2.5 rounded-xl border border-danger/25 bg-danger/[0.06] px-3.5 py-3 text-[13px] leading-relaxed text-danger"><AlertTriangle className="mt-0.5 size-4 shrink-0" /><span>{error}</span></div> : null}
+            </>
+          ) : domain.verified_at ? (
+            <div className="space-y-4">
+              <div className="flex items-start gap-3 rounded-xl border border-success/25 bg-success/[0.06] p-4">
+                <CheckCircle2 className="mt-0.5 size-5 shrink-0 text-success" />
+                <div className="min-w-0">
+                  <p className="text-[13.5px] font-medium text-foreground">Domain connected</p>
+                  <p className="mt-0.5 break-all font-mono text-xs text-foreground/80">{domain.host}</p>
+                  <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">{message || 'Routing is active. Your HTTPS certificate is requested automatically and activates once issued.'}</p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                {certBadge(domain)}
+                {domain.ssl_enabled ? <span className="text-muted-foreground">Certificate status updates automatically as soon as Let&apos;s Encrypt finishes.</span> : null}
+              </div>
+              <div className="rounded-xl border border-border bg-surface-2/40 p-3.5 text-xs leading-relaxed text-muted-foreground">
+                Want to tweak the vhost? Use <span className="font-medium text-foreground">Edit vhost</span> on the Domains page to change the port, redirects, path prefix, headers or HTTPS.
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <div className="flex items-start gap-3 rounded-xl border border-warning/25 bg-warning/[0.06] p-4">
+                <AlertTriangle className="mt-0.5 size-5 shrink-0 text-warning" />
+                <div className="min-w-0">
+                  <p className="text-[13.5px] font-medium text-foreground">Domain saved — DNS is not pointing here yet</p>
+                  <p className="mt-0.5 break-all font-mono text-xs text-foreground/80">{domain.host}</p>
+                  <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{error || message || 'Update the DNS record below and verify again.'}</p>
+                </div>
+              </div>
+              <div className="overflow-hidden rounded-xl border border-border">
+                <div className="grid grid-cols-[64px_1fr_1fr] gap-2 bg-surface-2/60 px-3 py-2 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground"><span>Type</span><span>Name</span><span>Value</span></div>
+                <div className="grid grid-cols-[64px_1fr_1fr] items-center gap-2 border-t border-border px-3 py-2.5 text-xs">
+                  <Badge variant="secondary">A</Badge>
+                  <code className="break-all font-mono">{domain.host.replace(/^\*\./, '')}</code>
+                  <div className="flex min-w-0 items-center gap-1"><code className="break-all font-mono">{target}</code><CopyButton value={target} /></div>
+                </div>
+                {propagation ? (
+                  <div className="grid grid-cols-[64px_1fr_1fr] items-center gap-2 border-t border-border px-3 py-2.5 text-xs">
+                    <Badge variant="secondary">TXT</Badge>
+                    <code className="break-all font-mono">{propagation.txt_name}</code>
+                    <div className="flex min-w-0 items-center gap-1"><code className="break-all font-mono">{propagation.txt_value}</code><CopyButton value={propagation.txt_value} /></div>
+                  </div>
+                ) : null}
+              </div>
+              <p className="text-xs leading-relaxed text-muted-foreground">The A record is all you need — the TXT record is optional when the hostname resolves to this server. DNS can take a few minutes to propagate.</p>
+            </div>
+          )}
+        </DialogBody>
+        <DialogFooter>
+          {!domain ? (
+            <>
+              <Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
+              <Button loading={busy !== null} disabled={!host.trim()} onClick={() => void connect()}><Globe2 /> Connect &amp; enable HTTPS</Button>
+            </>
+          ) : domain.verified_at ? (
+            <>
+              <Button variant="secondary" asChild><Link href="/domains"><Settings2 /> Manage domains</Link></Button>
+              <Button onClick={() => onOpenChange(false)}>Done</Button>
+            </>
+          ) : (
+            <>
+              <Button variant="ghost" onClick={() => onOpenChange(false)}>Close</Button>
+              <Button variant="secondary" asChild><Link href="/domains"><Settings2 /> Open domains</Link></Button>
+              <Button loading={busy === 'verify'} onClick={() => void verify(domain)}><RefreshCw /> Verify again</Button>
+            </>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+

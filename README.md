@@ -38,7 +38,7 @@ It is **not** a hosting business: there is no registration, billing, subscriptio
                                    │ terminals, metrics, backups  │
                                    └──────────────────────────────┘
                                                    │
-                                   PostgreSQL · Redis · queues · scheduler
+                                   MySQL · Redis · queues · scheduler
 ```
 
 | Component | Path | Responsibility |
@@ -48,7 +48,7 @@ It is **not** a hosting business: there is no registration, billing, subscriptio
 | Node agent | `apps/agent` | Node.js/TypeScript service on each VPS. Holds the Docker socket; builds isolated images, runs hardened containers, streams logs/terminals, manages files and volume backups. Every request is HMAC-signed by the API. |
 | CLI | `apps/cli` (`cloudctl`) | Login, package + upload a local folder, deploy with live logs, status, logs, restart/stop/start, domains and env vars. |
 | Shared packages | `packages/types`, `packages/shared` | API contracts and formatting/status helpers shared by dashboard and CLI. |
-| Infrastructure | `infrastructure/`, `docker-compose.yml` | API/dashboard Dockerfiles, Traefik config, cloud-init, agent installer, legacy Nginx example. |
+| Infrastructure | `install.sh`, `infrastructure/`, `docker-compose.yml` | One-command Ubuntu installer, API/dashboard Dockerfiles, Traefik config, cloud-init, agent installer, legacy Nginx example. |
 | Docs | `docs/` | Installation, VPS prep, domains, Cloudflare, SSL, backups, troubleshooting, development, architecture, security, games, CLI. |
 
 ### Trust boundaries
@@ -92,7 +92,10 @@ It is **not** a hosting business: there is no registration, billing, subscriptio
 - Extra users with read-only/read-write/admin privileges, password reveal (audited), start/stop/restart, recreate-on-limit-change preserving the data volume, logs, health polling, scheduled/manual backups.
 
 ### Domains, Traefik, Cloudflare, SSL
-- Manual DNS verification with TXT challenge + routing record check; internal development hosts (`*.localhost`, `*.test`, `*.internal`, configured suffix) are HTTP-only and never claim a public certificate.
+- Manual DNS verification: if the hostname already resolves to the node's public IP (A/AAAA/CNAME) it verifies in one click; TXT ownership challenge remains a fallback and is required for wildcards.
+- **Edit vhost** dialog per domain: container port, path prefix, redirect/forward URL, health check path, DNS origin, TLS/force-HTTPS toggles and custom response headers — applied live without downtime.
+- Cloudflare mode creates/verifies records and activates routing automatically; pending certificates are polled automatically and the scheduler reconciles them every minute.
+- Internal development hosts (`*.localhost`, `*.test`, `*.internal`, configured suffix) are HTTP-only and never claim a public certificate.
 - Cloudflare integration uses **scoped API tokens only** (never Global API Keys): verify token, list zones, list/create/update/delete A/AAAA/CNAME/TXT records (incl. wildcards), automatic routing + TXT verification record for domains, optional proxying.
 - Traefik labels generated per domain: host/path rules, per-domain port, HTTP→HTTPS redirects, redirect-only domains, response header middleware, WebSocket-transparent routing, health checks, wildcard DNS-01 resolver (`cloudflare`).
 - Certificate status is read from Traefik's `acme.json` by the agent: only public certificate metadata is returned; the API parses issuer/expiry and only marks a certificate `active` after it actually exists. Alerts for pending, expiring and expired certificates.
@@ -123,23 +126,46 @@ It is **not** a hosting business: there is no registration, billing, subscriptio
 
 ---
 
-## Quick start (Docker Compose on Ubuntu LTS)
+## Quick start — one command on Ubuntu 22.04/24.04 LTS
 
-Prerequisites: Ubuntu 22.04/24.04 LTS, Docker Engine + Compose plugin, a domain A/AAAA record pointing to the VPS, ports 80/443 open, and a strong `.env`.
+On a fresh Ubuntu VPS, the installer sets up **everything**: Docker Engine + Compose plugin, the application source, all secrets, the MySQL 8.4 panel database, the bundled local node agent, a random direct HTTPS port and the private admin login. It asks for your admin email and admin password (plus an optional custom domain), then starts and health-checks the whole stack.
 
 ```bash
-git clone <your-repo-url> cloud-panel && cd cloud-panel
-cp .env.example .env
-# Generate secrets
-docker run --rm php:8.4-cli-alpine php -r "echo 'base64:'.base64_encode(random_bytes(32)).PHP_EOL;"   # APP_KEY
-openssl rand -hex 32                                                                                  # AGENT_TOKEN
-# Edit .env: PANEL_DOMAIN, ACME_EMAIL, APP_KEY, AGENT_TOKEN, DB_PASSWORD, ADMIN_EMAIL/PASSWORD, PANEL_PUBLIC_IP, WS_PUBLIC_URL
-docker compose up -d --build
-docker compose ps
-docker compose logs -f api
+# One-liner from a hosted copy of this repository:
+curl -fsSL <your-raw-url>/install.sh | sudo bash -s -- --repo <your-repo-url>
 ```
 
-Open `https://<PANEL_DOMAIN>` and sign in with `ADMIN_EMAIL` / `ADMIN_PASSWORD`. On boot the API runs migrations, seeds runtime/game templates, creates the admin if missing, and registers the bundled local agent as the `local-node` (roles: web, game, database, general) once it responds.
+Or, from an existing checkout:
+
+```bash
+sudo bash install.sh
+```
+
+What you'll be asked:
+
+1. **Admin email** and **admin password** — the private login for the panel. The password must be at least 12 characters with upper/lowercase letters, a number and a symbol. It is stored only as a bcrypt hash in MySQL, never in `.env`.
+2. **Custom panel domain (optional)** — press Enter to skip. The panel is immediately reachable at **`https://<server-ip>:<random-port>`** with a generated self-signed IP certificate (accept the browser warning once). Enter a hostname whose DNS `A` record points to the VPS to also serve the panel at `https://<domain>` with a trusted Let's Encrypt certificate.
+
+Non-interactive / scripted install:
+
+```bash
+sudo bash install.sh --non-interactive \
+  --email you@example.com \
+  --password 'YourStrong!Password2026'
+# Optional: add --domain panel.example.com  (otherwise direct https://<ip>:<random-port>)
+```
+
+Re-running `install.sh` keeps existing secrets and data, keeps the selected random port, applies any flags you pass (for example `--password` to reset the admin password, `--domain` to change the hostname, `--panel-port` to change the direct port), and brings the stack up to date. See [docs/installation.md](docs/installation.md) for all options and the manual install path.
+
+Open the printed `https://<server-ip>:<random-port>` address and sign in with the admin email/password you entered. On boot the API runs migrations against MySQL, seeds runtime/game templates, creates the admin, and registers the bundled local agent as the `local-node` (roles: web, game, database, general) once it responds.
+
+### Easy deploy, domains & HTTPS
+
+- **Create & deploy in one step**: the New Project wizard has an optional domain field and an "Deploy immediately after creating" switch (on by default). It builds and starts the container right away.
+- **Connect a domain after deploy**: when a deployment is live, the project page shows **Connect domain**. Enter `app.example.com`; if its DNS `A` record already points at your server, routing activates immediately and Traefik requests a free Let's Encrypt certificate automatically. If DNS is not ready yet, the panel shows the exact `A` record to create and a Verify button.
+- **Cloudflare one-click DNS**: connect a scoped Cloudflare token under **Domains → Cloudflare DNS**; adding a domain in Cloudflare mode creates the DNS records and activates routing automatically.
+- **Edit vhost & HTTPS**: every domain has an **Edit vhost** dialog to change the container port, path prefix, forwarding URL, health check path, DNS origin, force-HTTPS/TLS toggles and custom response headers. Changes are applied to the live container without downtime.
+- **Certificate status**: pending certificates are polled automatically and update to active once Let's Encrypt finishes; the scheduler refreshes every minute.
 
 Add a second VPS as a node: run `infrastructure/cloud-init/install-agent.sh` there and add the node under **Nodes** with the agent URL and token. Full guide: [docs/vps-preparation.md](docs/vps-preparation.md).
 

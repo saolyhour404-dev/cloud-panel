@@ -72,7 +72,7 @@ if ! docker ps -a --format '{{.Names}}' | grep -qx "$TRAEFIK_CONTAINER"; then
   cat > /opt/cloud-panel/traefik/docker-compose.yml <<YAML
 services:
   traefik:
-    image: traefik:v3.3
+    image: traefik:v3.8
     container_name: ${TRAEFIK_CONTAINER}
     restart: unless-stopped
     command:

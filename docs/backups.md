@@ -102,6 +102,6 @@ curl -X POST -H "Authorization: Bearer $TOKEN" https://panel.example.com/api/bac
 ## Disaster recovery checklist
 
 1. Keep `APP_KEY` somewhere safe — encrypted secrets (env values, DB passwords, tokens, SSH keys) are unreadable without it.
-2. Keep the panel PostgreSQL dump (`docker compose exec postgres pg_dump -U cloudpanel cloudpanel > panel.sql`) and `./data/backups` (or S3 bucket) off-site.
+2. Keep the panel MySQL dump (`docker compose exec mysql sh -c 'exec mysqldump -u root -p"$MYSQL_ROOT_PASSWORD" --single-transaction --routines --events cloudpanel' > panel.sql`) and `./data/backups` (or S3 bucket) off-site.
 3. Keep `.env` / Compose config safely stored.
 4. To rebuild: restore panel DB or reinstall + reconfigure, mount/copy `./data/backups`, recreate missing workloads, then restore from backups.

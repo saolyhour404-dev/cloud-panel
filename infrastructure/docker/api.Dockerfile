@@ -21,6 +21,7 @@ COPY infrastructure/docker/api-entrypoint.sh /usr/local/bin/api-entrypoint
 COPY infrastructure/docker/php.ini /usr/local/etc/php/conf.d/zz-panel.ini
 RUN chmod +x /usr/local/bin/api-entrypoint \
     && mkdir -p storage/app/backups storage/app/workspaces storage/app/sources storage/app/tmp storage/framework/cache storage/framework/sessions storage/framework/views storage/logs bootstrap/cache \
+    && rm -f bootstrap/cache/*.php \
     && chown -R www-data:www-data storage bootstrap/cache
 
 EXPOSE 8000

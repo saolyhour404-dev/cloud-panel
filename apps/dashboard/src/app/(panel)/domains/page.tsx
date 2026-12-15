@@ -5,8 +5,8 @@ import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import {
-  CheckCircle2, ChevronRight, Cloud, CloudCog, Copy, ExternalLink, Globe2, Info, Lock, MoreHorizontal, Plus, RefreshCw, Search,
-  ShieldAlert, ShieldCheck, Trash2, Wand2,
+  CheckCircle2, Cloud, CloudCog, ExternalLink, Globe2, Info, MoreHorizontal, Plus, RefreshCw, Search,
+  Settings2, ShieldCheck, Trash2, Wand2,
 } from 'lucide-react';
 import { cn, formatDate, getErrorMessage, relativeTime } from '@cloud-panel/shared';
 import type { CloudflareAccount, CloudflareZone, Domain, Project } from '@cloud-panel/types';
@@ -18,17 +18,7 @@ import { Badge, StatusBadge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Field, Input, NativeSelect, PasswordInput, Switch, Textarea } from '@/components/ui/forms';
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, Table, TBody, TD, TH, THead, TR, Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/overlays';
-
-type DomainWithExtra = Domain & { dns_target_resolved?: string | null; is_internal?: boolean; propagation?: { txt_name: string; txt_value: string; txt_verified: boolean; txt_found: string[]; expected: string | null; observed: string[]; routing_ok: boolean; wildcard: boolean }; dns_instructions?: string[] };
-
-function certBadge(domain: DomainWithExtra) {
-  if (!domain.ssl_enabled) return <StatusBadge label="HTTP only" tone="neutral" />;
-  const cert = domain.certificate;
-  if (!cert) return <StatusBadge label={domain.verified_at ? 'SSL pending' : 'Awaiting verification'} tone={domain.verified_at ? 'warning' : 'neutral'} />;
-  const tone = cert.status === 'active' ? 'success' : cert.status === 'internal' ? 'info' : cert.status === 'expired' ? 'danger' : cert.status === 'expiring' ? 'warning' : 'warning';
-  const label = cert.status === 'active' ? 'SSL active' : cert.status === 'internal' ? 'Internal HTTP' : cert.status === 'expired' ? 'SSL expired' : cert.status === 'expiring' ? 'Renewing soon' : cert.status === 'error' ? 'SSL error' : 'SSL pending';
-  return <StatusBadge label={label} tone={tone} pulse={cert.status === 'pending'} />;
-}
+import { AddDomainDialog, EditDomainDialog, certBadge, type DomainWithExtra } from '@/components/domain-dialogs';
 
 export default function DomainsPage() {
   const queryClient = useQueryClient();
@@ -36,6 +26,10 @@ export default function DomainsPage() {
   const [tab, setTab] = React.useState('domains');
   const [search, setSearch] = React.useState('');
   const [addOpen, setAddOpen] = React.useState(false);
+  const [initialProjectId, setInitialProjectId] = React.useState('');
+  const [initialHost, setInitialHost] = React.useState('');
+  const [editDomain, setEditDomain] = React.useState<DomainWithExtra | null>(null);
+  const [pendingEditId, setPendingEditId] = React.useState('');
   const [instructionsDomain, setInstructionsDomain] = React.useState<DomainWithExtra | null>(null);
   const [deleteDomain, setDeleteDomain] = React.useState<DomainWithExtra | null>(null);
 
@@ -47,7 +41,46 @@ export default function DomainsPage() {
   const accounts = accountsQuery.data ?? [];
   const filtered = domains.filter((d) => d.host.includes(search.toLowerCase()) || (d.project?.name || '').toLowerCase().includes(search.toLowerCase()));
 
-  const refresh = () => { void queryClient.invalidateQueries({ queryKey: ['domains'] }); void queryClient.invalidateQueries({ queryKey: ['overview'] }); };
+  const refresh = React.useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: ['domains'] });
+    void queryClient.invalidateQueries({ queryKey: ['overview'] });
+    void queryClient.invalidateQueries({ queryKey: ['project'] });
+  }, [queryClient]);
+
+  // Open prefilled dialog when coming from a project page (?project=...&host=...).
+  React.useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const project = params.get('project') || '';
+    const host = params.get('host') || '';
+    const edit = params.get('edit') || '';
+    if (project || host) {
+      setInitialProjectId(project);
+      setInitialHost(host);
+      setAddOpen(true);
+    }
+    if (edit) setPendingEditId(edit);
+  }, []);
+
+  React.useEffect(() => {
+    if (!pendingEditId || domains.length === 0) return;
+    const found = domains.find((d) => d.id === pendingEditId);
+    if (found) {
+      setEditDomain(found);
+      setPendingEditId('');
+    }
+  }, [pendingEditId, domains]);
+
+  // Poll certificate status in the background while Let's Encrypt issuance is pending.
+  React.useEffect(() => {
+    const pending = domains.find((d) => d.verified_at && d.ssl_enabled && !d.is_internal && (!d.certificate || d.certificate.status === 'pending'));
+    if (!pending) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      void domainsApi.checkSsl(pending.id).then(() => refresh()).catch(() => undefined);
+    }, 10000);
+    return () => window.clearInterval(timer);
+  }, [domains, refresh]);
 
   const verifyMutation = useMutation({
     mutationFn: (domain: DomainWithExtra) => domainsApi.verify(domain.id),
@@ -89,7 +122,7 @@ export default function DomainsPage() {
       {tab === 'domains' ? (
         <Card className="overflow-hidden">
           {domainsQuery.isLoading ? <TableSkeleton rows={5} cols={6} /> : domainsQuery.error ? <div className="p-5"><ErrorState error={domainsQuery.error} onRetry={() => void domainsQuery.refetch()} /></div> : filtered.length === 0 ? (
-            <div className="p-5"><EmptyState icon={Globe2} title={domains.length === 0 ? 'No domains configured' : 'No domains match your search'} description={domains.length === 0 ? 'Add a custom domain or subdomain, point it at your server, verify ownership and let Traefik issue a Let\'s Encrypt certificate automatically.' : 'Try a different hostname or project name.'} action={domains.length === 0 ? <Button onClick={() => setAddOpen(true)}><Plus /> Add your first domain</Button> : null} /></div>
+            <div className="p-5"><EmptyState icon={Globe2} title={domains.length === 0 ? 'No domains configured' : 'No domains match your search'} description={domains.length === 0 ? 'Connect a domain to a project, point its A record at this server and Traefik issues a free Let\'s Encrypt certificate automatically.' : 'Try a different hostname or project name.'} action={domains.length === 0 ? <Button onClick={() => setAddOpen(true)}><Plus /> Add your first domain</Button> : null} /></div>
           ) : (
             <Table>
               <THead><TR className="hover:bg-transparent"><TH className="pl-5">Domain</TH><TH>Project &amp; route</TH><TH>DNS</TH><TH>Verification</TH><TH>Certificate</TH><TH className="pr-5 text-right">Actions</TH></TR></THead>
@@ -116,6 +149,7 @@ export default function DomainsPage() {
                           <DropdownMenuLabel>{domain.host}</DropdownMenuLabel>
                           {!domain.verified_at ? <DropdownMenuItem disabled={verifyMutation.isPending} onSelect={() => setInstructionsDomain(domain)}><Info /> DNS setup &amp; verify</DropdownMenuItem> : <DropdownMenuItem disabled={verifyMutation.isPending} onSelect={() => verifyMutation.mutate(domain)}><CheckCircle2 /> Re-verify domain</DropdownMenuItem>}
                           <DropdownMenuItem onSelect={() => setInstructionsDomain(domain)}><Wand2 /> DNS instructions</DropdownMenuItem>
+                          <DropdownMenuItem onSelect={() => setEditDomain(domain)}><Settings2 /> Edit vhost &amp; HTTPS</DropdownMenuItem>
                           <DropdownMenuItem disabled={sslMutation.isPending || !domain.ssl_enabled} onSelect={() => sslMutation.mutate(domain)}><ShieldCheck /> Check certificate status</DropdownMenuItem>
                           {domain.verified_at ? <DropdownMenuItem asChild><a href={`${domain.ssl_enabled && !domain.is_internal ? 'https' : 'http'}://${domain.host.replace(/^\*\./, 'www.')}`} target="_blank" rel="noreferrer"><ExternalLink /> Open site</a></DropdownMenuItem> : null}
                           <DropdownMenuSeparator />
@@ -133,7 +167,34 @@ export default function DomainsPage() {
         <CloudflarePanel accounts={accounts} loading={accountsQuery.isLoading} onChanged={() => { void queryClient.invalidateQueries({ queryKey: ['cloudflare-accounts'] }); refresh(); }} />
       )}
 
-      <AddDomainDialog open={addOpen} onOpenChange={setAddOpen} projects={projects} accounts={accounts} defaultTarget={settings?.default_dns_target || ''} onCreated={(domain, message) => { refresh(); setAddOpen(false); toast.success('Domain added', { description: message }); if (!domain.verified_at) setInstructionsDomain(domain); }} />
+      <AddDomainDialog
+        open={addOpen}
+        onOpenChange={(open) => { setAddOpen(open); if (!open) { setInitialProjectId(''); setInitialHost(''); } }}
+        projects={projects}
+        accounts={accounts}
+        defaultTarget={settings?.default_dns_target || ''}
+        initialProjectId={initialProjectId}
+        initialHost={initialHost}
+        onCreated={(domain, message) => {
+          refresh();
+          setAddOpen(false);
+          setInitialProjectId('');
+          setInitialHost('');
+          toast.success(domain.verified_at ? 'Domain added and verified' : 'Domain added', { description: message });
+          if (!domain.verified_at) setInstructionsDomain(domain);
+        }}
+      />
+
+      <EditDomainDialog
+        open={Boolean(editDomain)}
+        onOpenChange={(open) => { if (!open) setEditDomain(null); }}
+        domain={editDomain}
+        onUpdated={(_domain, message) => {
+          setEditDomain(null);
+          refresh();
+          toast.success('VHost updated', { description: message });
+        }}
+      />
 
       {/* Instructions / verify dialog */}
       <Dialog open={Boolean(instructionsDomain)} onOpenChange={(open) => !open && setInstructionsDomain(null)}>
@@ -145,7 +206,7 @@ export default function DomainsPage() {
               <div className="space-y-3">
                 {instructionsDomain.dns_mode === 'manual' ? (
                   <div className="space-y-2">
-                    <p className="text-[13px] font-medium">1. Create these DNS records at your provider</p>
+                    <p className="text-[13px] font-medium">1. Point your domain at this server</p>
                     <div className="overflow-hidden rounded-xl border border-border">
                       <div className="grid grid-cols-[80px_1fr_1fr] gap-2 bg-surface-2/70 px-3 py-2 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground"><span>Type</span><span>Name</span><span>Value</span></div>
                       <div className="grid grid-cols-[80px_1fr_1fr] items-center gap-2 border-t border-border px-3 py-2.5 text-xs">
@@ -160,9 +221,10 @@ export default function DomainsPage() {
                       </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <StatusBadge label={instructionsDomain.propagation.txt_verified ? 'TXT record found' : 'TXT record not found yet'} tone={instructionsDomain.propagation.txt_verified ? 'success' : 'warning'} />
-                      {!instructionsDomain.propagation.wildcard ? <StatusBadge label={instructionsDomain.propagation.routing_ok ? 'Host resolves to target' : `Host resolves to ${instructionsDomain.propagation.observed.join(', ') || 'nothing'}`} tone={instructionsDomain.propagation.routing_ok ? 'success' : 'warning'} /> : <Badge variant="secondary">Wildcard: verified by TXT challenge</Badge>}
+                      {!instructionsDomain.propagation.wildcard ? <StatusBadge label={instructionsDomain.propagation.routing_ok ? 'Host resolves to target' : `Host resolves to ${instructionsDomain.propagation.observed.join(', ') || 'nothing yet'}`} tone={instructionsDomain.propagation.routing_ok ? 'success' : 'warning'} /> : <Badge variant="secondary">Wildcard: verified by TXT challenge</Badge>}
+                      {instructionsDomain.propagation.txt_verified ? <StatusBadge label="TXT record verified" tone="success" /> : null}
                     </div>
+                    <p className="text-xs leading-relaxed text-muted-foreground">The A record is all you need when the hostname resolves to this server. The TXT record is an optional ownership fallback and is required for wildcard domains.</p>
                   </div>
                 ) : (
                   <div className="rounded-xl border border-border bg-surface/50 p-4 text-[13px] leading-relaxed text-muted-foreground">
@@ -197,105 +259,6 @@ export default function DomainsPage() {
 
       <ConfirmDialog open={Boolean(deleteDomain)} onOpenChange={(open) => !open && setDeleteDomain(null)} title={`Remove ${deleteDomain?.host}?`} description="Traefik routing is removed without downtime for other domains. Cloudflare routing and verification records created by the panel are deleted from the zone." confirmLabel="Remove domain" loading={deleteMutation.isPending} onConfirm={() => deleteDomain && deleteMutation.mutate(deleteDomain)} />
     </div>
-  );
-}
-
-function AddDomainDialog({ open, onOpenChange, projects, accounts, defaultTarget, onCreated }: { open: boolean; onOpenChange: (open: boolean) => void; projects: Project[]; accounts: CloudflareAccount[]; defaultTarget: string; onCreated: (domain: DomainWithExtra, message: string) => void }) {
-  const [form, setForm] = React.useState({ project_id: '', host: '', target_port: '', type: 'custom', dns_mode: 'manual', cloudflare_account_id: '', cloudflare_zone_id: '', dns_target: '', ssl_enabled: true, redirect_https: true, websocket: true, proxied: false, path_prefix: '', redirect_to: '', health_path: '' });
-  const [zones, setZones] = React.useState<CloudflareZone[]>([]);
-  const [zonesLoading, setZonesLoading] = React.useState(false);
-  const [submitting, setSubmitting] = React.useState(false);
-  const selectedProject = projects.find((p) => p.id === form.project_id);
-  const set = <K extends keyof typeof form>(key: K, value: (typeof form)[K]) => setForm((f) => ({ ...f, [key]: value }));
-
-  React.useEffect(() => {
-    if (!open) return;
-    setForm({ project_id: '', host: '', target_port: '', type: 'custom', dns_mode: 'manual', cloudflare_account_id: '', cloudflare_zone_id: '', dns_target: defaultTarget, ssl_enabled: true, redirect_https: true, websocket: true, proxied: false, path_prefix: '', redirect_to: '', health_path: '' });
-    setZones([]);
-  }, [open, defaultTarget]);
-
-  const projectChange = (id: string) => {
-    const project = projects.find((p) => p.id === id);
-    setForm((f) => ({ ...f, project_id: id, target_port: project ? String(project.port) : '', health_path: project?.health_path || '' }));
-  };
-
-  const accountChange = async (id: string) => {
-    set('cloudflare_account_id', id); set('cloudflare_zone_id', ''); setZones([]);
-    if (!id) return;
-    setZonesLoading(true);
-    try { setZones(await cloudflareApi.zones(id)); } catch (error) { toast.error(error instanceof ApiError ? Object.values(error.errors)[0]?.[0] || error.message : getErrorMessage(error)); } finally { setZonesLoading(false); }
-  };
-
-  const submit = async () => {
-    if (!form.project_id || !form.host.trim()) { toast.error('Choose a project and enter a hostname'); return; }
-    if (form.dns_mode === 'cloudflare' && (!form.cloudflare_account_id || !form.cloudflare_zone_id)) { toast.error('Select a Cloudflare account and zone'); return; }
-    setSubmitting(true);
-    try {
-      const payload: Record<string, unknown> = {
-        project_id: form.project_id, host: form.host.trim(), type: form.type, target_port: form.target_port ? Number(form.target_port) : selectedProject?.port,
-        dns_mode: form.dns_mode, ssl_enabled: form.ssl_enabled, redirect_https: form.redirect_https, websocket: form.websocket, dns_target: form.dns_target.trim() || null,
-        path_prefix: form.path_prefix.trim() || null, redirect_to: form.redirect_to.trim() || null, health_path: form.health_path.trim() || null,
-      };
-      if (form.dns_mode === 'cloudflare') { payload.cloudflare_account_id = form.cloudflare_account_id; payload.cloudflare_zone_id = form.cloudflare_zone_id; payload.proxied = form.proxied; }
-      const res = await domainsApi.create(payload);
-      onCreated(res.data as DomainWithExtra, res.message);
-    } catch (error) {
-      toast.error(error instanceof ApiError ? Object.values(error.errors)[0]?.[0] || error.message : getErrorMessage(error));
-    } finally { setSubmitting(false); }
-  };
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent size="lg">
-        <DialogHeader><DialogTitle>Add a domain</DialogTitle><DialogDescription>Point a custom domain or subdomain at a project. A TXT verification record proves ownership before traffic is routed.</DialogDescription></DialogHeader>
-        <DialogBody className="space-y-4">
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Project" htmlFor="dom-project" required>
-              <NativeSelect id="dom-project" value={form.project_id} onChange={(e) => projectChange(e.target.value)}>
-                <option value="">Select a project…</option>
-                {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-              </NativeSelect>
-            </Field>
-            <Field label="Domain or subdomain" htmlFor="dom-host" required hint="No https:// or path. Wildcards like *.example.com are supported.">
-              <Input id="dom-host" className="font-mono text-[12.5px]" placeholder="app.example.com" value={form.host} onChange={(e) => set('host', e.target.value.toLowerCase())} />
-            </Field>
-            <Field label="Route to container port" htmlFor="dom-port" hint="Defaults to the project's port."><Input id="dom-port" type="number" placeholder={String(selectedProject?.port || 3000)} value={form.target_port} onChange={(e) => set('target_port', e.target.value)} /></Field>
-            <Field label="Domain type" htmlFor="dom-type"><NativeSelect id="dom-type" value={form.type} onChange={(e) => set('type', e.target.value)}><option value="custom">Custom domain</option><option value="subdomain">Subdomain</option><option value="alias">Alias</option><option value="wildcard">Wildcard</option></NativeSelect></Field>
-            <Field label="DNS management" htmlFor="dom-dns" className="sm:col-span-2">
-              <NativeSelect id="dom-dns" value={form.dns_mode} onChange={(e) => set('dns_mode', e.target.value)}>
-                <option value="manual">Manual DNS — show me the records to create</option>
-                <option value="cloudflare">Cloudflare API — create and verify records automatically</option>
-              </NativeSelect>
-            </Field>
-            {form.dns_mode === 'cloudflare' ? (
-              <>
-                <Field label="Cloudflare account" htmlFor="dom-cf-account" required>
-                  <NativeSelect id="dom-cf-account" value={form.cloudflare_account_id} onChange={(e) => void accountChange(e.target.value)}>
-                    <option value="">Select account…</option>{accounts.filter((a) => a.status === 'active').map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-                  </NativeSelect>
-                </Field>
-                <Field label="Cloudflare zone" htmlFor="dom-cf-zone" required hint={zonesLoading ? 'Loading zones from Cloudflare…' : 'Only zones visible to the scoped token are listed.'}>
-                  <NativeSelect id="dom-cf-zone" value={form.cloudflare_zone_id} onChange={(e) => set('cloudflare_zone_id', e.target.value)} disabled={!form.cloudflare_account_id || zonesLoading}>
-                    <option value="">{zonesLoading ? 'Loading…' : 'Select zone…'}</option>{zones.map((z) => <option key={z.id} value={z.id}>{z.name}</option>)}
-                  </NativeSelect>
-                </Field>
-              </>
-            ) : null}
-            <Field label="DNS target (origin)" htmlFor="dom-target" hint="Public IP or hostname of the node running the project. Pre-filled from panel defaults; you can override it per domain." className={form.dns_mode === 'manual' ? 'sm:col-span-2' : ''}>
-              <Input id="dom-target" className="font-mono text-[12.5px]" placeholder="203.0.113.10 or origin.example.com" value={form.dns_target} onChange={(e) => set('dns_target', e.target.value)} />
-            </Field>
-            {form.dns_mode === 'cloudflare' ? <Field label="Proxy through Cloudflare" htmlFor="dom-proxied" className="sm:col-span-2"><label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface/50 p-3"><span><span className="block text-[13px] font-medium">Orange cloud (proxied)</span><span className="block text-[11.5px] text-muted-foreground">Uses Cloudflare&apos;s proxy. Use Full (strict) TLS once the origin certificate is issued. Leave off for direct Let&apos;s Encrypt HTTP-01 validation.</span></span><Switch id="dom-proxied" checked={form.proxied} onCheckedChange={(v) => set('proxied', v)} /></label></Field> : null}
-            <Field label="Forward this domain to" htmlFor="dom-redirect" className="sm:col-span-2" hint="Optional. Visitors are redirected to this URL instead of reaching the project (e.g. https://example.com)."><Input id="dom-redirect" placeholder="https://example.com" value={form.redirect_to} onChange={(e) => set('redirect_to', e.target.value)} /></Field>
-            <Field label="Path prefix" htmlFor="dom-prefix" hint="Optional. Only route requests below this path."><Input id="dom-prefix" className="font-mono" placeholder="/app" value={form.path_prefix} onChange={(e) => set('path_prefix', e.target.value)} /></Field>
-            <Field label="Health check path override" htmlFor="dom-health"><Input id="dom-health" className="font-mono" placeholder={selectedProject?.health_path || '/'} value={form.health_path} onChange={(e) => set('health_path', e.target.value)} /></Field>
-            <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface/50 p-3.5 sm:col-span-2"><span><span className="block text-[13px] font-medium">Automatic HTTPS</span><span className="block text-xs text-muted-foreground">Public domains get a Let&apos;Encrypt certificate through Traefik. Internal hosts (*.test, *.localhost, *.internal) are served over HTTP only and never claim a public certificate.</span></span><Switch checked={form.ssl_enabled} onCheckedChange={(v) => set('ssl_enabled', v)} /></label>
-            <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface/50 p-3.5"><span><span className="block text-[13px] font-medium">Redirect HTTP → HTTPS</span><span className="block text-xs text-muted-foreground">When TLS is enabled</span></span><Switch checked={form.redirect_https} onCheckedChange={(v) => set('redirect_https', v)} /></label>
-            <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface/50 p-3.5"><span><span className="block text-[13px] font-medium">WebSocket support</span><span className="block text-xs text-muted-foreground">Enabled by Traefik automatically</span></span><Switch checked={form.websocket} onCheckedChange={(v) => set('websocket', v)} /></label>
-          </div>
-        </DialogBody>
-        <DialogFooter><Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button><Button loading={submitting} disabled={!form.project_id || !form.host.trim()} onClick={() => void submit()}><Plus /> Add domain</Button></DialogFooter>
-      </DialogContent>
-    </Dialog>
   );
 }
 

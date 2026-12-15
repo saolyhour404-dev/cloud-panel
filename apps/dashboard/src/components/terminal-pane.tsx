@@ -75,7 +75,9 @@ export function TerminalPane({ target, mode = 'shell', className, heightClass = 
         const ticket = await terminalApi.issue({ ...target, mode });
         if (disposed) return;
         let url = ticket.websocket_url;
-        if (typeof window !== 'undefined' && window.location.protocol === 'https:' && url.startsWith('ws://')) {
+        if (typeof window !== 'undefined' && url.startsWith('/')) {
+          url = `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}${url}`;
+        } else if (typeof window !== 'undefined' && window.location.protocol === 'https:' && url.startsWith('ws://')) {
           url = url.replace(/^ws:\/\//, 'wss://');
         }
         url += `${url.includes('?') ? '&' : '?'}ticket=${encodeURIComponent(ticket.ticket)}`;

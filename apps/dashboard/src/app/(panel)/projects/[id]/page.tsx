@@ -16,6 +16,7 @@ import {
 } from '@cloud-panel/shared';
 import type { Deployment, EnvironmentVariable, Project } from '@cloud-panel/types';
 import { ApiError, nodesApi, projectsApi } from '@/lib/api';
+import { ConnectDomainDialog, EditDomainDialog, type DomainWithExtra } from '@/components/domain-dialogs';
 import { PageHeader, EmptyState, ErrorState, RuntimeMark, StatCard, KeyValue, CopyButton, ConfirmDialog, NameConfirmDialog, CodeBlock } from '@/components/shared';
 import { FileManager } from '@/components/file-manager';
 import { TerminalPane } from '@/components/terminal-pane';
@@ -57,6 +58,8 @@ export default function ProjectDetailPage() {
   const [envDialog, setEnvDialog] = React.useState<{ open: boolean; variable?: EnvironmentVariable }>({ open: false });
   const [envForm, setEnvForm] = React.useState({ key: '', value: '', is_secret: false, build_time: false });
   const [envDelete, setEnvDelete] = React.useState<EnvironmentVariable | null>(null);
+  const [connectDomainOpen, setConnectDomainOpen] = React.useState(false);
+  const [editDomain, setEditDomain] = React.useState<DomainWithExtra | null>(null);
 
   const projectQuery = useQuery({
     queryKey: ['project', id],
@@ -216,6 +219,21 @@ export default function ProjectDetailPage() {
         </Card>
       ) : null}
 
+      {p.status === 'running' && p.active_deployment && !isActive && (!p.domains || p.domains.length === 0) ? (
+        <Card className="border-primary/25 bg-primary/[0.03]">
+          <CardContent className="flex flex-col gap-3 p-4 pt-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-3">
+              <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-success/10 text-success"><CheckCircle2 className="size-4" /></span>
+              <div>
+                <p className="text-[13.5px] font-medium text-foreground">Deployment #{p.active_deployment.number} is live internally</p>
+                <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">Connect a domain to serve this app publicly with a free Let&apos;s Encrypt HTTPS certificate. You can edit the port, redirects, path prefix and headers any time.</p>
+              </div>
+            </div>
+            <Button size="sm" className="shrink-0" onClick={() => setConnectDomainOpen(true)}><Globe2 /> Connect domain</Button>
+          </CardContent>
+        </Card>
+      ) : null}
+
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
           {TABS.map((t) => <TabsTrigger key={t.value} value={t.value}><t.icon /> {t.label}{t.value === 'deployments' && latest ? <span className="ml-0.5 rounded-full bg-surface-2 px-1.5 text-[10px] text-muted-foreground">{deploymentsQuery.data?.meta?.total ?? ''}</span> : null}</TabsTrigger>)}
@@ -274,19 +292,27 @@ export default function ProjectDetailPage() {
             <div className="space-y-4">
               <Card>
                 <CardHeader className="flex-row items-center justify-between space-y-0">
-                  <div><CardTitle>Domains</CardTitle><CardDescription>Traefik routes and certificates</CardDescription></div>
-                  <Button variant="ghost" size="sm" asChild><Link href="/domains"><Plus /> Add</Link></Button>
+                  <div><CardTitle>Domains</CardTitle><CardDescription>Public vhosts &amp; HTTPS certificates</CardDescription></div>
+                  <Button variant="ghost" size="sm" onClick={() => setConnectDomainOpen(true)}><Plus /> Connect</Button>
                 </CardHeader>
                 <CardContent className="space-y-2 pt-1">
                   {p.domains && p.domains.length > 0 ? p.domains.map((domain) => (
-                    <div key={domain.id} className="flex items-center justify-between gap-2 rounded-xl border border-border bg-surface/50 px-3 py-2.5">
+                    <div key={domain.id} className="flex items-center justify-between gap-2 rounded-xl border border-border bg-surface-2/40 px-3 py-2.5">
                       <div className="min-w-0">
                         <p className="truncate font-mono text-xs font-medium">{domain.host}</p>
                         <p className="mt-0.5 text-[11px] text-muted-foreground">→ port {domain.target_port} · {domain.dns_mode === 'cloudflare' ? 'Cloudflare DNS' : 'Manual DNS'}</p>
                       </div>
-                      <StatusBadge label={domain.ssl_enabled ? domain.certificate?.status === 'active' ? 'SSL active' : domain.certificate?.status === 'internal' ? 'Internal' : 'SSL pending' : 'HTTP'} tone={domain.certificate?.status === 'active' ? 'success' : domain.certificate?.status === 'internal' ? 'info' : domain.status === 'active' ? 'warning' : 'neutral'} />
+                      <div className="flex shrink-0 items-center gap-1">
+                        <StatusBadge label={domain.ssl_enabled ? domain.certificate?.status === 'active' ? 'SSL active' : domain.certificate?.status === 'internal' ? 'Internal' : domain.verified_at ? 'SSL pending' : 'Pending' : 'HTTP'} tone={domain.certificate?.status === 'active' ? 'success' : domain.certificate?.status === 'internal' ? 'info' : domain.status === 'active' ? 'warning' : 'neutral'} />
+                        <Button variant="ghost" size="icon-sm" aria-label={`Edit vhost for ${domain.host}`} title="Edit vhost & HTTPS" onClick={() => setEditDomain(domain as DomainWithExtra)}><Settings2 /></Button>
+                      </div>
                     </div>
-                  )) : <p className="rounded-xl border border-dashed border-border px-3 py-5 text-center text-xs leading-relaxed text-muted-foreground">No domains yet. Add one to expose this project through Traefik with automatic HTTPS.</p>}
+                  )) : (
+                    <div className="rounded-xl border border-dashed border-border px-3 py-5 text-center">
+                      <p className="text-xs leading-relaxed text-muted-foreground">No public domain yet. Connect one to get automatic HTTPS, then edit its vhost any time.</p>
+                      <Button size="sm" variant="secondary" className="mt-3" onClick={() => setConnectDomainOpen(true)}><Globe2 /> Connect domain</Button>
+                    </div>
+                  )}
                 </CardContent>
               </Card>
 
@@ -515,6 +541,23 @@ export default function ProjectDetailPage() {
         <label className="flex items-start gap-2.5 rounded-xl border border-border bg-surface/60 p-3 text-[13px]"><input type="checkbox" checked={deleteVolume} onChange={(e) => setDeleteVolume(e.target.checked)} className="mt-0.5 size-4 accent-[var(--danger)]" /><span><span className="block font-medium">Also delete persistent volume</span><span className="block text-xs text-muted-foreground">Permanently removes <code className="font-mono">cp-proj-{p.slug}</code> and everything in /data.</span></span></label>
         <label className="flex items-start gap-2.5 rounded-xl border border-border bg-surface/60 p-3 text-[13px]"><input type="checkbox" checked={deleteForce} onChange={(e) => setDeleteForce(e.target.checked)} className="mt-0.5 size-4 accent-[var(--warning)]" /><span><span className="block font-medium">Force removal if the node is offline</span><span className="block text-xs text-muted-foreground">Deletes the panel record even when the container cannot be removed from the node.</span></span></label>
       </NameConfirmDialog>
+
+      <ConnectDomainDialog
+        open={connectDomainOpen}
+        onOpenChange={setConnectDomainOpen}
+        project={{ id: p.id, name: p.name, port: p.port, health_path: p.health_path }}
+        onChanged={refreshProject}
+      />
+      <EditDomainDialog
+        open={Boolean(editDomain)}
+        onOpenChange={(open) => { if (!open) setEditDomain(null); }}
+        domain={editDomain}
+        onUpdated={(_domain, message) => {
+          setEditDomain(null);
+          refreshProject();
+          toast.success('VHost updated', { description: message || 'Routing changes are being applied to the live container.' });
+        }}
+      />
     </div>
   );
 }

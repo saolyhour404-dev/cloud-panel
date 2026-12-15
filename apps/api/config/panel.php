@@ -20,6 +20,7 @@ return [
     'agent_ca_bundle' => env('AGENT_CA_BUNDLE'),
     'ws_gateway_port' => (int) env('WS_GATEWAY_PORT', 8081),
     'ws_public_url' => env('WS_PUBLIC_URL', 'ws://localhost:8081'),
+    'ws_same_origin' => (bool) env('WS_SAME_ORIGIN', false),
     'git_timeout' => (int) env('GIT_TIMEOUT', 300),
     'build_workspace_root' => env('BUILD_WORKSPACE_ROOT', storage_path('app/workspaces')),
     'source_archive_root' => env('SOURCE_ARCHIVE_ROOT', storage_path('app/sources')),

@@ -119,5 +119,5 @@ docker compose exec api php artisan cloud:poll
 docker compose exec api php artisan cloud:sync-certificates
 docker compose exec api php artisan cloud:prune
 docker compose exec api tail -n 100 storage/logs/laravel.log
-docker compose exec postgres pg_dump -U cloudpanel cloudpanel > /tmp/panel-backup.sql
+docker compose exec mysql sh -c 'exec mysqldump -u root -p"$MYSQL_ROOT_PASSWORD" --single-transaction --routines --events cloudpanel' > /tmp/panel-backup.sql
 ```

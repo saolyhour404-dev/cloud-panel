@@ -1,8 +1,11 @@
 name: cloud-panel
 
 # Cloud Panel — private personal cloud control plane.
-# Copy .env.example to .env, fill in the values, then run: docker compose up -d --build
-# Nothing except Traefik (80/443) is published to the host by default.
+# Recommended: run the one-command installer on Ubuntu: sudo bash install.sh
+# Manual: copy .env.example to .env, fill in the values, then: docker compose up -d --build
+# Public ports: Traefik 80/443 (domains + Let's Encrypt) and PANEL_PORT (direct
+# https://<server-ip>:<PANEL_PORT> panel access with a generated IP certificate).
+# Panel metadata is stored in the bundled MySQL 8.4 service (private network only).
 
 x-api-env: &api-env
   APP_NAME: "Cloud Panel"
@@ -13,9 +16,9 @@ x-api-env: &api-env
   APP_TIMEZONE: UTC
   LOG_CHANNEL: stderr
   LOG_LEVEL: info
-  DB_CONNECTION: pgsql
-  DB_HOST: postgres
-  DB_PORT: "5432"
+  DB_CONNECTION: mysql
+  DB_HOST: mysql
+  DB_PORT: "3306"
   DB_DATABASE: ${DB_DATABASE:-cloudpanel}
   DB_USERNAME: ${DB_USERNAME:-cloudpanel}
   DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
@@ -30,9 +33,9 @@ x-api-env: &api-env
   SESSION_ENCRYPT: "false"
   SESSION_DOMAIN: "null"
   SESSION_SECURE_COOKIE: ${SESSION_SECURE_COOKIE:-true}
-  SANCTUM_STATEFUL_DOMAINS: ${PANEL_DOMAIN},localhost:3000,localhost:8000,127.0.0.1:3000,127.0.0.1:8000
+  SANCTUM_STATEFUL_DOMAINS: ${PANEL_DOMAIN},${PANEL_PUBLIC_IP}:${PANEL_PORT:-8443},localhost:3000,localhost:8000,127.0.0.1:3000,127.0.0.1:8000
   FRONTEND_URL: https://${PANEL_DOMAIN}
-  CORS_ALLOWED_ORIGINS: https://${PANEL_DOMAIN}
+  CORS_ALLOWED_ORIGINS: https://${PANEL_DOMAIN},https://${PANEL_PUBLIC_IP}:${PANEL_PORT:-8443}
   PANEL_NAME: ${PANEL_NAME:-Cloud Panel}
   PANEL_URL: https://${PANEL_DOMAIN}
   PANEL_DEFAULT_DOMAIN: ${PANEL_DEFAULT_DOMAIN:-}
@@ -44,6 +47,7 @@ x-api-env: &api-env
   TRAEFIK_CERT_RESOLVER: letsencrypt
   TRAEFIK_DNS_CHALLENGE_RESOLVER: cloudflare
   WS_PUBLIC_URL: ${WS_PUBLIC_URL}
+  WS_SAME_ORIGIN: "true"
   WS_GATEWAY_PORT: "8081"
   TERMINAL_TICKET_TTL: "60"
   TERMINAL_IDLE_TIMEOUT: "900"
@@ -87,12 +91,30 @@ services:
     image: alpine:3.20
     container_name: cp-traefik-init
     restart: "no"
-    command: ["sh", "-c", "touch /letsencrypt/acme.json && chmod 600 /letsencrypt/acme.json"]
+    environment:
+      PANEL_PUBLIC_IP: ${PANEL_PUBLIC_IP:-127.0.0.1}
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        touch /letsencrypt/acme.json && chmod 600 /letsencrypt/acme.json
+        apk add --no-cache openssl >/dev/null
+        IP="$${PANEL_PUBLIC_IP:-127.0.0.1}"
+        mkdir -p /panel-cert
+        openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 825 \
+          -subj "/CN=cloud-panel" \
+          -addext "subjectAltName=IP:$$IP,IP:127.0.0.1,DNS:localhost" \
+          -keyout /panel-cert/panel.key -out /panel-cert/panel.crt >/dev/null 2>&1
+        chmod 600 /panel-cert/panel.key
+        chmod 644 /panel-cert/panel.crt
+        echo "Direct panel certificate generated for IP $$IP"
     volumes:
       - traefik_letsencrypt:/letsencrypt
+      - traefik_panel_cert:/panel-cert
 
   traefik:
-    image: traefik:v3.3
+    image: traefik:v3.8
     container_name: cp-traefik
     restart: unless-stopped
     depends_on:
@@ -106,8 +128,11 @@ services:
       - --providers.docker.exposedbydefault=false
       - --providers.docker.network=cloud-panel
       - --providers.docker.watch=true
+      - --providers.file.directory=/etc/traefik/panel
+      - --providers.file.watch=true
       - --entrypoints.web.address=:80
       - --entrypoints.websecure.address=:443
+      - --entrypoints.panel.address=:8443
       - --certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:-admin@example.com}
       - --certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json
       - --certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=web
@@ -125,27 +150,36 @@ services:
     ports:
       - "80:80"
       - "443:443"
+      - "${PANEL_PORT:-8443}:8443"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - traefik_letsencrypt:/letsencrypt
+      - traefik_panel_cert:/panel-cert:ro
+      - ./infrastructure/traefik/panel:/etc/traefik/panel:ro
     networks:
       - cloud-panel
 
-  postgres:
-    image: postgres:16-alpine
+  mysql:
+    image: mysql:8.4
     restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
     environment:
-      POSTGRES_DB: ${DB_DATABASE:-cloudpanel}
-      POSTGRES_USER: ${DB_USERNAME:-cloudpanel}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      MYSQL_DATABASE: ${DB_DATABASE:-cloudpanel}
+      MYSQL_USER: ${DB_USERNAME:-cloudpanel}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?Set DB_ROOT_PASSWORD in .env}
       TZ: UTC
     volumes:
-      - cp_postgres_data:/var/lib/postgresql/data
+      - cp_mysql_data:/var/lib/mysql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DB_USERNAME:-cloudpanel} -d ${DB_DATABASE:-cloudpanel}"]
+      # $$ escapes Compose interpolation so the container shell reads its own env.
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
       interval: 5s
       timeout: 5s
-      retries: 20
+      retries: 30
+      start_period: 20s
     networks:
       - cloud-panel
 
@@ -198,7 +232,7 @@ services:
   api:
     <<: *api-service
     depends_on:
-      postgres:
+      mysql:
         condition: service_healthy
       redis:
         condition: service_healthy
@@ -220,6 +254,12 @@ services:
       traefik.http.routers.cp-api-http.priority: "30"
       traefik.http.routers.cp-api-http.middlewares: cp-https-redirect
       traefik.http.services.cp-api.loadbalancer.server.port: "8000"
+      # Direct https://<server-ip>:<PANEL_PORT> access (no DNS required)
+      traefik.http.routers.cp-api-direct.rule: PathPrefix(`/api`) || PathPrefix(`/sanctum`)
+      traefik.http.routers.cp-api-direct.entrypoints: panel
+      traefik.http.routers.cp-api-direct.priority: "30"
+      traefik.http.routers.cp-api-direct.tls: "true"
+      traefik.http.routers.cp-api-direct.service: cp-api
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/api/health >/dev/null || exit 1"]
       interval: 20s
@@ -261,6 +301,11 @@ services:
       traefik.http.routers.cp-ws-http.priority: "25"
       traefik.http.routers.cp-ws-http.middlewares: cp-https-redirect
       traefik.http.services.cp-ws.loadbalancer.server.port: "8081"
+      traefik.http.routers.cp-ws-direct.rule: PathPrefix(`/ws`)
+      traefik.http.routers.cp-ws-direct.entrypoints: panel
+      traefik.http.routers.cp-ws-direct.priority: "25"
+      traefik.http.routers.cp-ws-direct.tls: "true"
+      traefik.http.routers.cp-ws-direct.service: cp-ws
 
   dashboard:
     build:
@@ -292,6 +337,11 @@ services:
       traefik.http.routers.cp-panel-http.priority: "10"
       traefik.http.routers.cp-panel-http.middlewares: cp-https-redirect
       traefik.http.services.cp-panel.loadbalancer.server.port: "3000"
+      traefik.http.routers.cp-panel-direct.rule: PathPrefix(`/`)
+      traefik.http.routers.cp-panel-direct.entrypoints: panel
+      traefik.http.routers.cp-panel-direct.priority: "10"
+      traefik.http.routers.cp-panel-direct.tls: "true"
+      traefik.http.routers.cp-panel-direct.service: cp-panel
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3000/login >/dev/null || exit 1"]
       interval: 30s
@@ -307,8 +357,9 @@ networks:
     driver: bridge
 
 volumes:
-  cp_postgres_data:
+  cp_mysql_data:
   cp_redis_data:
   api_storage:
   traefik_letsencrypt:
+  traefik_panel_cert:
   agent_state:

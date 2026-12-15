@@ -12,14 +12,19 @@ wait_for_tcp() {
   host="$1"; port="$2"; name="$3"; tries=0
   until nc -z "$host" "$port" 2>/dev/null; do
     tries=$((tries + 1))
-    if [ "$tries" -ge 60 ]; then echo "Timed out waiting for $name at $host:$port" >&2; exit 1; fi
+    if [ "$tries" -ge 90 ]; then echo "Timed out waiting for $name at $host:$port" >&2; exit 1; fi
     sleep 2
   done
 }
 
-if [ "${DB_CONNECTION:-pgsql}" = "pgsql" ]; then
-  wait_for_tcp "${DB_HOST:-postgres}" "${DB_PORT:-5432}" "PostgreSQL"
-fi
+case "${DB_CONNECTION:-mysql}" in
+  mysql|mariadb)
+    wait_for_tcp "${DB_HOST:-mysql}" "${DB_PORT:-3306}" "MySQL"
+    ;;
+  pgsql)
+    wait_for_tcp "${DB_HOST:-postgres}" "${DB_PORT:-5432}" "PostgreSQL"
+    ;;
+esac
 
 MODE="${1:-web}"
 

@@ -93,6 +93,73 @@ class DomainRoutingTest extends TestCase
         $this->assertSame('https://new.example.com${1}', $labels["traefik.http.middlewares.{$router}-redirect.redirectregex.replacement"]);
     }
 
+    public function test_routing_record_pointing_at_server_is_enough_to_verify_manual_domain(): void
+    {
+        $service = app(DomainService::class);
+        $this->assertTrue($service->routingMatchesTarget([
+            'expected' => '203.0.113.10', 'observed' => ['203.0.113.10'], 'routing_ok' => true, 'wildcard' => false,
+        ]));
+        $this->assertFalse($service->routingMatchesTarget([
+            'expected' => '203.0.113.10', 'observed' => [], 'routing_ok' => false, 'wildcard' => false,
+        ]));
+        $this->assertFalse($service->routingMatchesTarget([
+            'expected' => '203.0.113.10', 'observed' => ['203.0.113.10'], 'routing_ok' => true, 'wildcard' => true,
+        ]));
+        $this->assertFalse($service->routingMatchesTarget([
+            'expected' => null, 'observed' => [], 'routing_ok' => true, 'wildcard' => false,
+        ]));
+    }
+
+    public function test_vhost_options_generate_path_prefix_header_and_port_labels(): void
+    {
+        $project = $this->project();
+        $domain = Domain::create([
+            'project_id' => $project->id, 'host' => 'app.example.com', 'type' => 'custom', 'target_port' => 8080,
+            'ssl_enabled' => true, 'redirect_https' => true, 'path_prefix' => '/api', 'status' => 'active', 'dns_mode' => 'manual',
+            'custom_headers' => ['X-Frame-Options' => 'DENY', 'X-Content-Type-Options' => 'nosniff'],
+        ]);
+        $service = app(TraefikService::class);
+        $labels = $service->labelsForProject($project, collect([$domain]));
+        $router = $service->routerName($domain);
+        $this->assertSame('Host(`app.example.com`) && PathPrefix(`/api`)', $labels["traefik.http.routers.{$router}.rule"]);
+        $this->assertSame('8080', $labels["traefik.http.services.{$router}-svc.loadbalancer.server.port"]);
+        $this->assertSame("{$router}-https,{$router}-headers", $labels["traefik.http.routers.{$router}.middlewares"]);
+        $this->assertSame('DENY', $labels["traefik.http.middlewares.{$router}-headers.headers.customresponseheaders.X-Frame-Options"]);
+    }
+
+    public function test_domain_vhost_can_be_edited_and_https_toggled(): void
+    {
+        Sanctum::actingAs(User::factory()->create(['is_admin' => true]));
+        $project = $this->project();
+        $domain = Domain::create([
+            'project_id' => $project->id, 'host' => 'vhost.localhost', 'type' => 'subdomain', 'target_port' => 3000,
+            'ssl_enabled' => true, 'redirect_https' => true, 'status' => 'active', 'dns_mode' => 'manual',
+            'verified_at' => now(), 'verification_token' => 'abc123', 'dns_target' => '203.0.113.10',
+        ]);
+        app(DomainService::class)->refreshCertificate($domain);
+        $this->assertNotNull($domain->certificate()->first());
+
+        $response = $this->patchJson("/api/domains/{$domain->id}", [
+            'target_port' => 8080,
+            'path_prefix' => '/app',
+            'redirect_https' => false,
+            'ssl_enabled' => false,
+            'redirect_to' => 'https://elsewhere.example.com',
+            'health_path' => '/healthz',
+            'custom_headers' => ['X-Custom' => 'yes'],
+        ]);
+        $response->assertOk();
+        $domain->refresh();
+        $this->assertSame(8080, $domain->target_port);
+        $this->assertSame('/app', $domain->path_prefix);
+        $this->assertFalse($domain->redirect_https);
+        $this->assertFalse($domain->ssl_enabled);
+        $this->assertSame('https://elsewhere.example.com', $domain->redirect_to);
+        $this->assertSame('/healthz', $domain->health_path);
+        $this->assertSame(['X-Custom' => 'yes'], $domain->custom_headers);
+        $this->assertNull($domain->certificate()->first());
+    }
+
     public function test_certificate_host_matching_supports_wildcards(): void
     {
         $service = app(DomainService::class);

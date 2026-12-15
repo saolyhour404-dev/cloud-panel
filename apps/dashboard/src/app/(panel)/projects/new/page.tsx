@@ -8,9 +8,9 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { ArrowLeft, ArrowRight, Check, ChevronDown, Code2, Cpu, FileArchive, GitBranch, Layers, Plus, Rocket, Server, Settings2, Trash2, UploadCloud } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, ChevronDown, Code2, Cpu, FileArchive, GitBranch, Globe2, Layers, Plus, Rocket, Server, Settings2, Trash2, UploadCloud } from 'lucide-react';
 import { cn, DEPLOYMENT_METHODS, getErrorMessage } from '@cloud-panel/shared';
-import { ApiError, nodesApi, projectsApi, templatesApi } from '@/lib/api';
+import { ApiError, domainsApi, nodesApi, projectsApi, templatesApi } from '@/lib/api';
 import { PageHeader, RuntimeMark } from '@/components/shared';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -54,8 +54,18 @@ const schema = z.object({
   registry_server: z.string().optional(),
   registry_username: z.string().optional(),
   registry_password: z.string().optional(),
+  domain: z.string().optional(),
+  deploy_now: z.boolean().optional(),
   environment_variables: z.array(z.object({ key: z.string(), value: z.string(), is_secret: z.boolean() })),
 });
+
+function normalizeDomain(value: string): string {
+  return value.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/\.$/, '');
+}
+
+function isValidHostname(host: string): boolean {
+  return /^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$/.test(host);
+}
 
 type Values = z.infer<typeof schema>;
 
@@ -105,7 +115,7 @@ export default function NewProjectPage() {
       build_command: '', output_directory: '', package_manager: 'npm', start_command: '', working_directory: '', port: 3000, health_path: '/',
       health_check_grace_seconds: 60, cpu_limit: 1, memory_limit_mb: 512, storage_limit_mb: 1024, node_id: '', auto_deploy: false,
       backup_schedule: '', backup_retention_days: 14, no_cache: false, migrations: false, queue_worker: false, scheduler: false, spa_fallback: false,
-      registry_server: 'https://index.docker.io/v1/', registry_username: '', registry_password: '', environment_variables: [],
+      registry_server: 'https://index.docker.io/v1/', registry_username: '', registry_password: '', domain: '', deploy_now: true, environment_variables: [],
     },
   });
   const { register, handleSubmit, watch, setValue, trigger, control, formState: { errors } } = form;
@@ -167,6 +177,12 @@ export default function NewProjectPage() {
   };
 
   const onSubmit = async (data: Values) => {
+    const domainHost = normalizeDomain(data.domain || '');
+    if (domainHost && !isValidHostname(domainHost)) {
+      setServerError('Enter a valid domain such as app.example.com (no https:// or path), or leave the domain empty.');
+      toast.error('Invalid domain', { description: 'Use a hostname like app.example.com.' });
+      return;
+    }
     setSubmitting(true);
     setServerError(null);
     const buildConfig: Record<string, unknown> = {};
@@ -232,7 +248,42 @@ export default function NewProjectPage() {
       } else {
         created = await projectsApi.create(payload);
       }
-      toast.success('Project created', { description: 'Trigger the first deployment from the project page.' });
+
+      if (domainHost) {
+        try {
+          await domainsApi.create({
+            project_id: created.id,
+            host: domainHost,
+            type: domainHost.startsWith('*.') ? 'wildcard' : 'custom',
+            target_port: data.port,
+            dns_mode: 'manual',
+            ssl_enabled: true,
+            redirect_https: true,
+            websocket: true,
+            health_path: data.health_path || null,
+          });
+        } catch (error) {
+          toast.error('Project created, but the domain could not be added', {
+            description: error instanceof ApiError ? Object.values(error.errors)[0]?.[0] || error.message : getErrorMessage(error),
+          });
+        }
+      }
+
+      let deployQueued = false;
+      const shouldDeploy = Boolean(data.deploy_now) && !(data.deployment_method === 'local' && !zipFile);
+      if (shouldDeploy) {
+        try {
+          await projectsApi.deploy(created.id);
+          deployQueued = true;
+        } catch (error) {
+          toast.error('Project created, but automatic deployment could not be queued', { description: getErrorMessage(error) });
+        }
+      }
+      toast.success('Project created', {
+        description: deployQueued
+          ? 'First deployment is starting. Connect a domain after deploy to serve it publicly with HTTPS.'
+          : 'Trigger the first deployment from the project page.',
+      });
       router.push(`/projects/${created.id}`);
     } catch (error) {
       if (error instanceof ApiError) {
@@ -517,6 +568,25 @@ export default function NewProjectPage() {
                 </Card>
 
                 <Card>
+                  <CardHeader>
+                    <CardTitle className="flex items-center gap-2"><Globe2 className="size-4 text-primary" /> Public domain &amp; launch</CardTitle>
+                    <CardDescription>Make the app reachable on the internet with automatic Let&apos;s Encrypt HTTPS.</CardDescription>
+                  </CardHeader>
+                  <CardContent className="grid gap-4 sm:grid-cols-2">
+                    <Field label="Domain (optional)" htmlFor="domain" hint="Point its DNS A record at this server. Routing and a trusted HTTPS certificate are set up automatically; you can also connect a domain later from the project page." className="sm:col-span-2">
+                      <Input id="domain" className="font-mono text-[12.5px]" placeholder="app.example.com" {...register('domain')} />
+                    </Field>
+                    <label className="flex items-start gap-3 rounded-xl border border-border bg-surface-2/40 p-3.5 sm:col-span-2">
+                      <input type="checkbox" className="mt-0.5 size-4 accent-[var(--primary)]" {...register('deploy_now')} />
+                      <span>
+                        <span className="block text-[13px] font-medium">Deploy immediately after creating</span>
+                        <span className="block text-xs leading-relaxed text-muted-foreground">Builds the image and starts the container right away. When deployment finishes, connect a domain if you did not enter one here. Clear this to create a draft first.</span>
+                      </span>
+                    </label>
+                  </CardContent>
+                </Card>
+
+                <Card>
                   <CardHeader><CardTitle>Placement &amp; protection</CardTitle><CardDescription>Choose where the project runs and how it should be protected.</CardDescription></CardHeader>
                   <CardContent className="grid gap-4 sm:grid-cols-2">
                     <Field label="Node" htmlFor="node_id" hint="Auto-select picks the least loaded healthy web/general node. Unhealthy nodes are never used." className="sm:col-span-2">
@@ -571,11 +641,11 @@ export default function NewProjectPage() {
               {step < 3 ? (
                 <Button type="button" onClick={() => void next()}>Continue <ArrowRight /></Button>
               ) : (
-                <Button type="submit" size="lg" loading={submitting}><Rocket /> Create project</Button>
+                <Button type="submit" size="lg" loading={submitting}><Rocket /> {values.deploy_now ? 'Create & deploy' : 'Create project'}</Button>
               )}
               <Button type="button" variant="ghost" asChild><Link href="/projects">Cancel</Link></Button>
             </div>
-            <p className="px-2 text-center text-[11.5px] leading-relaxed text-muted-foreground">Nothing is built until you trigger the first deployment. You can review every setting before then.</p>
+            <p className="px-2 text-center text-[11.5px] leading-relaxed text-muted-foreground">{values.deploy_now ? 'The first deployment starts as soon as the project is created. Live logs are on the project page.' : 'Nothing is built until you trigger the first deployment.'}{values.domain?.trim() ? ` Domain: ${normalizeDomain(values.domain)}` : ''}</p>
           </div>
         </div>
       </form>

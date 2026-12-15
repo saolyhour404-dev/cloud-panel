@@ -46,7 +46,9 @@ class DeploymentService
         if ($project->status !== 'running' || $project->desired_state !== 'running' || ! $project->active_deployment_id) {
             return null;
         }
-        $existing = DeploymentJob::where('project_id', $project->id)->where('type', 'sync_routing')->whereIn('status', ['queued', 'running'])->exists();
+        // Coalesce duplicate queued syncs, but if one is already running, queue a
+        // follow-up so edits made while it was in flight are still applied.
+        $existing = DeploymentJob::where('project_id', $project->id)->where('type', 'sync_routing')->where('status', 'queued')->exists();
         if ($existing) {
             return null;
         }

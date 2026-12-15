@@ -111,7 +111,7 @@ class DomainController extends Controller
             'dns_target' => $target,
         ]);
 
-        $message = 'Domain added. Complete DNS verification to activate routing.';
+        $message = 'Domain added. Point its DNS record at this server to activate routing and HTTPS.';
         $domain->refresh();
         if ($isInternal) {
             $domain = $this->domains->verify($domain);
@@ -119,7 +119,34 @@ class DomainController extends Controller
         } elseif ($dnsMode === 'cloudflare') {
             $ok = $this->domains->syncCloudflare($domain);
             $domain->refresh();
-            $message = $ok ? 'Domain added and Cloudflare DNS records created. Run verification to activate routing and request a certificate.' : 'Domain added, but Cloudflare DNS sync failed: '.$domain->error_message;
+            if ($ok) {
+                try {
+                    $domain = $this->domains->verify($domain->fresh());
+                    $message = $domain->ssl_enabled
+                        ? 'Domain added, Cloudflare DNS records created and routing activated. Your HTTPS certificate is being issued automatically.'
+                        : 'Domain added, Cloudflare DNS records created and routing activated over HTTP.';
+                } catch (ValidationException $e) {
+                    $domain->refresh();
+                    $message = 'Domain added, but verification is pending: '.$domain->error_message;
+                }
+            } else {
+                $message = 'Domain added, but Cloudflare DNS sync failed: '.$domain->error_message;
+            }
+        } else {
+            // If the A/AAAA/CNAME record already points here, activate immediately.
+            $propagation = $this->domains->checkPropagation($domain);
+            if ($this->domains->routingMatchesTarget($propagation)) {
+                try {
+                    $domain = $this->domains->verify($domain);
+                    $message = $domain->ssl_enabled
+                        ? 'Domain added and verified. Routing is active and your HTTPS certificate is being issued automatically.'
+                        : 'Domain added and verified. Routing is active over HTTP.';
+                } catch (ValidationException $e) {
+                    $domain->refresh();
+                }
+            } elseif ($target) {
+                $message = "Domain added. Point {$host} to {$target} (A/AAAA/CNAME record), then click Verify domain to activate routing and request HTTPS.";
+            }
         }
 
         ActivityLogger::log('domain.created', "Domain {$domain->host} added to {$project->name}", $domain, ['project_id' => $project->id, 'dns_mode' => $dnsMode, 'internal' => $isInternal]);
@@ -136,12 +163,20 @@ class DomainController extends Controller
     {
         $data = $this->validateDomain($request, false);
         unset($data['host'], $data['project_id']);
-        $previous = $domain->only(['dns_mode', 'cloudflare_account_id', 'cloudflare_zone_id', 'dns_target', 'proxied']);
+        $previous = $domain->only(['dns_mode', 'cloudflare_account_id', 'cloudflare_zone_id', 'dns_target', 'proxied', 'ssl_enabled']);
+        $sslBefore = (bool) $domain->ssl_enabled;
 
         if (array_key_exists('health_path', $data) && $data['health_path'] === '') {
             $data['health_path'] = null;
         }
         $domain->update($data);
+        if ((bool) $domain->ssl_enabled !== $sslBefore) {
+            if (! $domain->ssl_enabled) {
+                $domain->certificate()->delete();
+            } elseif ($domain->verified_at) {
+                $this->domains->refreshCertificate($domain);
+            }
+        }
 
         $dnsChanged = false;
         foreach (['dns_mode', 'cloudflare_account_id', 'cloudflare_zone_id', 'dns_target', 'proxied'] as $key) {
@@ -168,7 +203,12 @@ class DomainController extends Controller
             }
         } elseif ($domain->status === 'active') {
             $this->deployments->queueRoutingSync($domain->project);
-            $message = 'Domain updated. Routing changes are being applied without downtime.';
+            $message = 'Domain updated. VHost routing changes are being applied without downtime.';
+            if ((bool) $domain->ssl_enabled !== $sslBefore) {
+                $message = $domain->ssl_enabled
+                    ? 'HTTPS enabled. Routing is being updated and a certificate is being requested.'
+                    : 'HTTPS disabled. Routing is being updated to serve this domain over HTTP.';
+            }
         }
         ActivityLogger::log('domain.updated', "Domain {$domain->host} updated", $domain, ['dns_changed' => $dnsChanged]);
         $domain->refresh();
@@ -260,10 +300,14 @@ class DomainController extends Controller
         }
         $type = $target ? $this->domains->routingRecordType($target) : 'A';
         $steps[] = 'Create a '.$type.' record: '.$domain->host.' → '.($target ?: 'your server public IP').($domain->host && str_starts_with($domain->host, '*.') ? ' (wildcard host)'.' ' : '');
-        $steps[] = 'Create a TXT record: '.$propagation['txt_name'].' → '.$propagation['txt_value'];
-        $steps[] = 'Wait for DNS propagation, then click Verify domain.';
+        if (str_starts_with($domain->host, '*.') || $domain->dns_mode === 'cloudflare') {
+            $steps[] = 'Create a TXT record: '.$propagation['txt_name'].' → '.$propagation['txt_value'];
+        } else {
+            $steps[] = 'Optional TXT ownership record: '.$propagation['txt_name'].' → '.$propagation['txt_value'].' (not needed when the hostname already points at this server).';
+        }
+        $steps[] = 'Wait for DNS propagation, then click Verify domain. If the hostname resolves here, routing activates immediately.';
         if ($domain->ssl_enabled) {
-            $steps[] = 'After verification, Traefik requests a Let\'s Encrypt certificate. HTTPS becomes active only after the certificate is issued.';
+            $steps[] = 'After verification, Traefik requests a Let\'s Encrypt certificate automatically. HTTPS becomes active once the certificate is issued.';
         }
         if (str_starts_with($domain->host, '*.') && $domain->ssl_enabled) {
             $steps[] = 'Wildcard certificates use the DNS-01 challenge. Configure CF_DNS_API_TOKEN for Traefik with a Cloudflare token that can edit DNS for this zone.';

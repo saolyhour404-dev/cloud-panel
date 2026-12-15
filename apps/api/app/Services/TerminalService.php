@@ -73,7 +73,11 @@ class TerminalService
             'ticket' => $ticket,
             'session_id' => $session->id,
             'expires_at' => $session->ticket_expires_at->toIso8601String(),
-            'websocket_url' => rtrim((string) config('panel.ws_public_url', 'ws://localhost:8081/ws'), '/'),
+            // Behind Traefik the browser connects to /ws on the same origin, so
+            // terminals work through both the panel domain and https://<ip>:<port>.
+            'websocket_url' => config('panel.ws_same_origin')
+                ? '/ws'
+                : rtrim((string) config('panel.ws_public_url', 'ws://localhost:8081/ws'), '/'),
         ];
     }
 

@@ -165,17 +165,20 @@ class DomainService
             return $domain->fresh(['certificate', 'dnsRecords', 'project']);
         }
 
-        // Manual DNS mode: verify the TXT challenge and, when a target is known, the routing record.
+        // Manual DNS mode. The easiest path: the hostname already resolves to this
+        // server (A/AAAA/CNAME record) — that proves routing and activates HTTPS in
+        // one click. The TXT ownership challenge remains supported as a fallback.
         $propagation = $this->checkPropagation($domain);
-        if (! $propagation['txt_verified']) {
-            $message = "TXT record not found yet. Create a TXT record at {$propagation['txt_name']} with the value \"{$propagation['txt_value']}\" and allow a few minutes for DNS propagation.";
-            $this->fail($domain, $message);
-
-            throw ValidationException::withMessages(['domain' => [$message]]);
-        }
-        if (! $propagation['routing_ok'] && ! $propagation['wildcard']) {
-            $observed = $propagation['observed'] ? implode(', ', $propagation['observed']) : 'nothing';
-            $message = "TXT verified, but {$domain->host} currently resolves to {$observed}".($propagation['expected'] ? " instead of {$propagation['expected']}" : '').'. Update the A/AAAA/CNAME record and try again.';
+        $routingVerified = $this->routingMatchesTarget($propagation);
+        if (! $routingVerified) {
+            if (! $propagation['txt_verified']) {
+                $expected = $propagation['expected'];
+                $targetHint = $expected && $expected !== '' ? "to {$expected}" : 'to your server public IP';
+                $message = "DNS is not pointing here yet. Create an A/AAAA/CNAME record for {$domain->host} {$targetHint}, then click Verify domain again. Alternatively add the TXT record {$propagation['txt_name']} = \"{$propagation['txt_value']}\".";
+            } else {
+                $observed = $propagation['observed'] ? implode(', ', $propagation['observed']) : 'nothing';
+                $message = "TXT verified, but {$domain->host} currently resolves to {$observed}".($propagation['expected'] ? " instead of {$propagation['expected']}" : '').'. Update the A/AAAA/CNAME record and try again.';
+            }
             $this->fail($domain, $message);
 
             throw ValidationException::withMessages(['domain' => [$message]]);
@@ -193,6 +196,27 @@ class DomainService
     {
         $domain->update(['status' => $domain->verified_at ? 'active' : 'error', 'error_message' => Str::limit($message, 500), 'last_checked_at' => now()]);
         $this->alerts->raise('domain_verification_failed', 'warning', "Domain verification failed: {$domain->host}", Str::limit($message, 300), $domain);
+    }
+
+    /**
+     * True when a non-wildcard hostname resolves to the configured routing target.
+     * This is enough to activate routing without a separate TXT ownership record.
+     *
+     * @param  array{expected?: string|null, observed?: list<string>, routing_ok?: bool, wildcard?: bool}  $propagation
+     */
+    public function routingMatchesTarget(array $propagation): bool
+    {
+        return empty($propagation['wildcard'])
+            && ! empty($propagation['expected'])
+            && ! empty($propagation['routing_ok']);
+    }
+
+    /** Create or refresh the certificate status row after SSL settings change. */
+    public function refreshCertificate(Domain $domain): ?SslCertificate
+    {
+        $domain->loadMissing('project.node');
+
+        return $this->ensureCertificateRecord($domain);
     }
 
     protected function ensureCertificateRecord(Domain $domain): ?SslCertificate
@@ -277,6 +301,7 @@ class DomainService
             'expected' => $expected,
             'observed' => $observed,
             'routing_ok' => $routingOk,
+            'routing_matches_target' => ! $isWildcard && $wanted !== null && in_array($wanted, $observed, true),
             'wildcard' => $isWildcard,
             'checked_at' => now()->toIso8601String(),
         ];
