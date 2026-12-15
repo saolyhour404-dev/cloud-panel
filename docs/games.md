@@ -20,7 +20,7 @@ Game servers run as isolated Docker containers on nodes with the `game` (or `gen
 | `terraria` | `ryshe/terraria:latest` | 7777/tcp | Variables for world name/size/difficulty/max players/password |
 | `custom` | your image | 7777 | Any Docker game image; set image, startup command, port, variables |
 
-Image tags and commands can be overridden per template or per server.
+Image tags and commands can be overridden per template or per server. `VERSION` is a free-text field with suggestions (datalist): type **any** version supported by the image (`LATEST`, `26.4`, `1.21.4`, `1.20.1`, `1.16.5`, `1.12.2`, snapshots, etc.), not just the shortlist. The server's Docker image can be changed later in **Startup & settings → Docker image** (world data is preserved; e.g. `itzg/minecraft-server:java25` for Minecraft 26.x, `java21`/`java17` for older releases).
 
 ## Creating a server
 

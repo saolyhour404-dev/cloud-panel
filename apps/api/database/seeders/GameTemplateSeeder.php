@@ -9,11 +9,11 @@ class GameTemplateSeeder extends Seeder
 {
     public function run(): void
     {
-        $javaVersions = ['LATEST', '1.21.4', '1.21.1', '1.20.6', '1.20.4', '1.20.1', '1.19.4', '1.18.2', '1.16.5', '1.12.2'];
+        $javaVersions = ['LATEST', '26.4', '1.21.4', '1.21.1', '1.20.6', '1.20.4', '1.20.1', '1.19.4', '1.18.2', '1.16.5', '1.12.2'];
 
         $javaVariables = [
             ['key' => 'EULA', 'label' => 'Accept Mojang EULA', 'description' => 'Must be TRUE to run a Minecraft server.', 'default' => 'TRUE', 'type' => 'boolean', 'required' => true],
-            ['key' => 'VERSION', 'label' => 'Minecraft version', 'default' => 'LATEST', 'type' => 'select', 'options' => $javaVersions],
+            ['key' => 'VERSION', 'label' => 'Minecraft version', 'description' => 'Any version supported by the image: LATEST, 26.4, 1.21.4, 1.20.1, 1.16.5, 1.12.2, a snapshot, or a Paper/Forge build. Type any value.', 'default' => 'LATEST', 'type' => 'text', 'options' => $javaVersions],
             ['key' => 'MEMORY', 'label' => 'Java heap', 'description' => 'Example: 2G. Keep below the container RAM limit.', 'default' => '2G'],
             ['key' => 'DIFFICULTY', 'label' => 'Difficulty', 'default' => 'normal', 'type' => 'select', 'options' => ['peaceful', 'easy', 'normal', 'hard']],
             ['key' => 'MAX_PLAYERS', 'label' => 'Max players', 'default' => '20', 'type' => 'number'],
@@ -67,7 +67,7 @@ class GameTemplateSeeder extends Seeder
                 'startup_command' => null, 'stop_command' => 'stop', 'working_dir' => '/data',
                 'variables' => [
                     ['key' => 'EULA', 'label' => 'Accept Mojang EULA', 'default' => 'TRUE', 'type' => 'boolean', 'required' => true],
-                    ['key' => 'VERSION', 'label' => 'Version', 'default' => 'LATEST'],
+                    ['key' => 'VERSION', 'label' => 'Version', 'description' => 'Any Bedrock Dedicated Server version: LATEST or a specific version such as 1.21.60. Type any value.', 'default' => 'LATEST', 'type' => 'text', 'options' => ['LATEST', '1.21.60', '1.21.50', '1.21.40', '1.21.2']],
                     ['key' => 'SERVER_NAME', 'label' => 'Server name', 'default' => 'Cloud Panel Bedrock'],
                     ['key' => 'GAMEMODE', 'label' => 'Game mode', 'default' => 'survival', 'type' => 'select', 'options' => ['survival', 'creative', 'adventure']],
                     ['key' => 'DIFFICULTY', 'label' => 'Difficulty', 'default' => 'normal', 'type' => 'select', 'options' => ['peaceful', 'easy', 'normal', 'hard']],

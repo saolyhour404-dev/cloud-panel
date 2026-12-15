@@ -355,7 +355,7 @@ export type GameVariable = {
   default?: string;
   required?: boolean;
   secret?: boolean;
-  type?: 'string' | 'number' | 'boolean' | 'select';
+  type?: 'string' | 'text' | 'number' | 'boolean' | 'select';
   options?: string[];
 };
 
