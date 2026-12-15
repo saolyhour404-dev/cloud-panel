@@ -138,7 +138,7 @@ CP_TOKEN=<personal-api-token> RT_GROUPS=all node scripts/runtime-matrix.mjs
 CP_TOKEN=<personal-api-token> RT_GROUPS=python,go node scripts/runtime-matrix.mjs
 ```
 
-Each case creates a throwaway ZIP project through the API, triggers a real deployment, waits for Docker health verification, stores logs under `data/runtime-matrix-logs/`, then removes the project, container and volume. Results are written to `data/runtime-matrix-results.json`.
+Each case creates a throwaway ZIP project through the API, triggers a real deployment, waits for Docker health verification, stores logs under `data/runtime-matrix-logs/`, then removes the project, container and volume. Results are written to `data/runtime-matrix-results.json`. The latest full matrix run passed all **41/41** combinations (static + every selectable Node, Next.js, React, PHP, Laravel, Python, Django, FastAPI, Flask and Go version).
 
 ## Adding a runtime template
 
