@@ -8,11 +8,11 @@ import {
   Activity, Bell, CheckCircle2, Code2, Copy, Cpu, ExternalLink, Gamepad2, KeyRound, Lock, MonitorSmartphone, Plus, RefreshCw,
   Save, Server, Settings2, ShieldCheck, Smartphone, Trash2, Webhook,
 } from 'lucide-react';
-import { cn, DEPLOYMENT_STATUS_LABELS, formatDate, getErrorMessage, relativeTime, RUNTIME_LOGOS } from '@cloud-panel/shared';
+import { cn, DEPLOYMENT_STATUS_LABELS, formatDate, getErrorMessage, relativeTime } from '@cloud-panel/shared';
 import type { ApiToken, GameTemplate, RuntimeTemplate, ServerSettings, SessionInfo } from '@cloud-panel/types';
 import { ApiError, authApi, settingsApi, templatesApi, tokensApi, type MeResponse } from '@/lib/api';
 import { useAuth } from '@/components/providers';
-import { PageHeader, EmptyState, ErrorState, CopyButton, ConfirmDialog, CodeBlock } from '@/components/shared';
+import { PageHeader, EmptyState, ErrorState, CopyButton, ConfirmDialog, CodeBlock, RuntimeMark } from '@/components/shared';
 import { Button } from '@/components/ui/button';
 import { Badge, StatusBadge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -199,7 +199,7 @@ function TemplatesSettings() {
       {subtab === 'runtime' ? (
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {(runtimeQuery.data ?? []).map((t) => (
-            <Card key={t.id} className="card-hover flex flex-col"><CardContent className="flex flex-1 flex-col p-5 pt-5"><div className="flex items-start justify-between gap-2"><div className="flex items-center gap-3"><span className="flex size-10 items-center justify-center rounded-xl border border-primary/20 bg-primary/10 text-[11px] font-bold text-primary">{RUNTIME_LOGOS[t.slug] || t.slug.slice(0, 2).toUpperCase()}</span><div><p className="text-[14px] font-semibold">{t.name}</p><p className="font-mono text-[11px] text-muted-foreground">{t.slug}</p></div></div>{t.is_builtin ? <Badge variant="secondary">Built-in</Badge> : <Badge variant="purple">Custom</Badge>}</div><p className="mt-3 line-clamp-2 flex-1 text-[12px] leading-relaxed text-muted-foreground">{t.description || 'No description.'}</p><div className="mt-3 flex flex-wrap gap-1.5 text-[11px]"><Badge variant="outline">Port {t.default_port}</Badge>{t.default_version ? <Badge variant="outline">v{t.default_version}</Badge> : null}{t.category !== 'application' ? <Badge variant="outline">{t.category}</Badge> : null}</div><div className="mt-4 flex items-center justify-between border-t border-border pt-3"><Button variant="secondary" size="sm" onClick={() => openRuntime(t)} disabled={['dockerfile', 'docker_compose', 'image'].includes(t.slug)}>Edit template</Button>{!t.is_builtin ? <Button variant="ghost" size="icon-sm" className="text-muted-foreground hover:text-danger" onClick={() => setDeleteTarget({ kind: 'runtime', id: t.id, name: t.name })}><Trash2 /></Button> : null}</div></CardContent></Card>
+            <Card key={t.id} className="card-hover flex flex-col"><CardContent className="flex flex-1 flex-col p-5 pt-5"><div className="flex items-start justify-between gap-2"><div className="flex items-center gap-3"><RuntimeMark runtime={t.slug} className="size-10 rounded-xl" /><div><p className="text-[14px] font-semibold">{t.name}</p><p className="font-mono text-[11px] text-muted-foreground">{t.slug}</p></div></div>{t.is_builtin ? <Badge variant="secondary">Built-in</Badge> : <Badge variant="purple">Custom</Badge>}</div><p className="mt-3 line-clamp-2 flex-1 text-[12px] leading-relaxed text-muted-foreground">{t.description || 'No description.'}</p><div className="mt-3 flex flex-wrap gap-1.5 text-[11px]"><Badge variant="outline">Port {t.default_port}</Badge>{t.default_version ? <Badge variant="outline">v{t.default_version}</Badge> : null}{t.category !== 'application' ? <Badge variant="outline">{t.category}</Badge> : null}</div><div className="mt-4 flex items-center justify-between border-t border-border pt-3"><Button variant="secondary" size="sm" onClick={() => openRuntime(t)} disabled={['dockerfile', 'docker_compose', 'image'].includes(t.slug)}>Edit template</Button>{!t.is_builtin ? <Button variant="ghost" size="icon-sm" className="text-muted-foreground hover:text-danger" onClick={() => setDeleteTarget({ kind: 'runtime', id: t.id, name: t.name })}><Trash2 /></Button> : null}</div></CardContent></Card>
           ))}
         </div>
       ) : (

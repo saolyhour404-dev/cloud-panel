@@ -2,8 +2,12 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { AlertTriangle, Check, Copy, Inbox, RefreshCw, type LucideIcon } from 'lucide-react';
-import { cn, getErrorMessage, RUNTIME_LOGOS, type StatusTone } from '@cloud-panel/shared';
+import { AlertTriangle, Check, Copy, Inbox, RefreshCw, Sparkles, type LucideIcon } from 'lucide-react';
+import {
+  siDjango, siDocker, siFastapi, siFlask, siGo, siHtml5, siLaravel, siNextdotjs, siNodedotjs, siPhp, siPython, siReact,
+  type SimpleIcon,
+} from 'simple-icons';
+import { cn, getErrorMessage, type StatusTone } from '@cloud-panel/shared';
 import { Button, type ButtonProps } from '@/components/ui/button';
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/overlays';
 import { Skeleton } from '@/components/ui/overlays';
@@ -213,27 +217,68 @@ export function NameConfirmDialog({
   );
 }
 
+const RUNTIME_BRAND: Record<string, { icon: SimpleIcon; color: string }> = {
+  laravel: { icon: siLaravel, color: '#FF2D20' },
+  php: { icon: siPhp, color: '#8C93D6' },
+  node: { icon: siNodedotjs, color: '#5FA04E' },
+  next: { icon: siNextdotjs, color: 'var(--foreground)' },
+  react: { icon: siReact, color: '#61DAFB' },
+  python: { icon: siPython, color: '#4B8BBE' },
+  django: { icon: siDjango, color: '#44B78B' },
+  fastapi: { icon: siFastapi, color: '#12B8A6' },
+  flask: { icon: siFlask, color: '#3BABC3' },
+  go: { icon: siGo, color: '#00ADD8' },
+  static: { icon: siHtml5, color: '#E34F26' },
+  nginx: { icon: siDocker, color: '#009639' },
+  dockerfile: { icon: siDocker, color: '#6172FF' },
+  docker_compose: { icon: siDocker, color: '#6172FF' },
+  image: { icon: siDocker, color: '#6172FF' },
+};
+
+/** Runtime mark with the official brand logo, tinted tile and accessible label. */
 export function RuntimeMark({ runtime, className }: { runtime: string; className?: string }) {
-  const label = RUNTIME_LOGOS[runtime] || runtime.slice(0, 2).toUpperCase();
-  const colors: Record<string, string> = {
-    laravel: 'from-[#ff2d20]/25 to-[#ff2d20]/5 text-[#ff6b61] border-[#ff2d20]/25',
-    php: 'from-[#777bb4]/25 to-[#777bb4]/5 text-[#9aa0d8] border-[#777bb4]/25',
-    node: 'from-[#5fa04e]/25 to-[#5fa04e]/5 text-[#7fcb6b] border-[#5fa04e]/25',
-    next: 'from-white/15 to-white/5 text-foreground border-border-strong',
-    react: 'from-[#61dafb]/25 to-[#61dafb]/5 text-[#61dafb] border-[#61dafb]/25',
-    python: 'from-[#3776ab]/30 to-[#ffd43b]/10 text-[#6ea8dc] border-[#3776ab]/30',
-    django: 'from-[#0c4b33]/40 to-[#0c4b33]/10 text-[#44b78b] border-[#0c4b33]/40',
-    fastapi: 'from-[#05998b]/25 to-[#05998b]/5 text-[#2dd4bf] border-[#05998b]/25',
-    flask: 'from-slate-500/25 to-slate-500/5 text-slate-300 border-slate-500/25',
-    go: 'from-[#00add8]/25 to-[#00add8]/5 text-[#4cc9ec] border-[#00add8]/25',
-    static: 'from-amber-500/25 to-amber-500/5 text-amber-400 border-amber-500/25',
-    dockerfile: 'from-[#2496ed]/25 to-[#2496ed]/5 text-[#5cb8f5] border-[#2496ed]/25',
-    docker_compose: 'from-[#2496ed]/25 to-[#2496ed]/5 text-[#5cb8f5] border-[#2496ed]/25',
-    image: 'from-primary/25 to-primary/5 text-primary border-primary/25',
-    auto: 'from-primary/25 to-primary/5 text-primary border-primary/25',
-  };
+  const brand = RUNTIME_BRAND[runtime];
+  if (brand) {
+    const color = brand.color;
+    return (
+      <span
+        role="img"
+        aria-label={`${brand.icon.title} runtime`}
+        title={brand.icon.title}
+        className={cn('flex size-10 shrink-0 items-center justify-center rounded-xl border', className)}
+        style={{
+          color,
+          borderColor: `color-mix(in srgb, ${color} 32%, var(--border))`,
+          background: `linear-gradient(140deg, color-mix(in srgb, ${color} 22%, var(--card)), color-mix(in srgb, ${color} 6%, var(--card)))`,
+          boxShadow: `inset 0 1px 0 0 color-mix(in srgb, #ffffff 10%, transparent), 0 8px 20px -14px ${color}`,
+        }}
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true" className="size-[56%] shrink-0" fill="currentColor">
+          <path d={brand.icon.path} />
+        </svg>
+      </span>
+    );
+  }
+  if (runtime === 'auto') {
+    return (
+      <span
+        role="img"
+        aria-label="Auto-detect runtime"
+        title="Auto-detect runtime"
+        className={cn('flex size-10 shrink-0 items-center justify-center rounded-xl border border-primary/25 bg-gradient-to-br from-primary/20 to-primary/5 text-primary', className)}
+      >
+        <Sparkles className="size-[52%]" />
+      </span>
+    );
+  }
+  const label = runtime.replace(/[^a-z0-9]/gi, '').slice(0, 2).toUpperCase() || 'RT';
   return (
-    <span className={cn('flex size-10 shrink-0 items-center justify-center rounded-xl border bg-gradient-to-br text-[11px] font-bold tracking-tight', colors[runtime] || colors.auto, className)}>
+    <span
+      role="img"
+      aria-label={`${runtime} runtime`}
+      title={runtime}
+      className={cn('flex size-10 shrink-0 items-center justify-center rounded-xl border border-border-strong bg-gradient-to-br from-surface-2 to-muted text-[11px] font-bold tracking-tight text-muted-foreground', className)}
+    >
       {label}
     </span>
   );
