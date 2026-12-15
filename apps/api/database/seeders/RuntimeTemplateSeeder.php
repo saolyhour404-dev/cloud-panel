@@ -41,9 +41,9 @@ FROM php:{{PHP_VERSION}}-fpm-alpine
 RUN apk add --no-cache nginx icu-libs libpng libjpeg-turbo libzip libpq postgresql-libs oniguruma curl \
     && apk add --no-cache --virtual .build-deps $PHPIZE_DEPS icu-dev libpng-dev libjpeg-turbo-dev libzip-dev postgresql-dev oniguruma-dev \
     && docker-php-ext-configure gd --with-jpeg \
-    && docker-php-ext-install -j1 pdo_mysql pdo_pgsql bcmath gd zip intl pcntl \
-    && (php -m | grep -qi '^mbstring$' || docker-php-ext-install -j1 mbstring) \
-    && (php -m | grep -qi 'opcache' || docker-php-ext-install -j1 opcache) \
+    && docker-php-ext-install -j$(nproc) pdo_mysql pdo_pgsql bcmath gd zip intl pcntl \
+    && (php -m | grep -qi '^mbstring$' || docker-php-ext-install mbstring) \
+    && (php -m | grep -qi 'opcache' || docker-php-ext-install opcache) \
     && apk del .build-deps
 WORKDIR /var/www/html
 COPY --from=vendor /app /var/www/html
