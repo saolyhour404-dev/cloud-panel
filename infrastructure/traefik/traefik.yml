@@ -1,0 +1,43 @@
+# Reference static configuration for running Traefik outside Docker Compose.
+# The bundled docker-compose.yml passes the equivalent flags on the command line.
+entryPoints:
+  web:
+    address: ":80"
+  websecure:
+    address: ":443"
+
+providers:
+  docker:
+    endpoint: "unix:///var/run/docker.sock"
+    exposedByDefault: false
+    network: "cloud-panel"
+    watch: true
+    swarmMode: false
+
+api:
+  dashboard: false
+  insecure: false
+
+log:
+  level: INFO
+
+accessLog: {}
+
+certificatesResolvers:
+  letsencrypt:
+    acme:
+      email: "admin@example.com" # replace with ACME_EMAIL
+      storage: "/letsencrypt/acme.json"
+      httpChallenge:
+        entryPoint: web
+  # Wildcard domains (*.example.com) require the DNS-01 challenge.
+  # Give Traefik a scoped Cloudflare token with Zone:Read + DNS:Edit: CF_DNS_API_TOKEN.
+  cloudflare:
+    acme:
+      email: "admin@example.com"
+      storage: "/letsencrypt/acme.json"
+      dnsChallenge:
+        provider: cloudflare
+        resolvers:
+          - "1.1.1.1:53"
+          - "8.8.8.8:53"

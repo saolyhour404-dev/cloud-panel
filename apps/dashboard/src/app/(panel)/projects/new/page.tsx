@@ -1,0 +1,549 @@
+'use client';
+
+import * as React from 'react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { useFieldArray, useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
+import { z } from 'zod';
+import { useQuery } from '@tanstack/react-query';
+import { toast } from 'sonner';
+import { ArrowLeft, ArrowRight, Check, ChevronDown, Code2, Cpu, FileArchive, GitBranch, Layers, Plus, Rocket, Server, Settings2, Trash2, UploadCloud } from 'lucide-react';
+import { cn, DEPLOYMENT_METHODS, getErrorMessage } from '@cloud-panel/shared';
+import { ApiError, nodesApi, projectsApi, templatesApi } from '@/lib/api';
+import { PageHeader, RuntimeMark } from '@/components/shared';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Badge } from '@/components/ui/badge';
+import { Field, Input, NativeSelect, PasswordInput, Switch, Textarea } from '@/components/ui/forms';
+
+const schema = z.object({
+  name: z.string().min(2, 'Name must be at least 2 characters').max(120),
+  description: z.string().max(2000).optional(),
+  type: z.enum(['application', 'static', 'custom']),
+  runtime: z.string().min(1),
+  runtime_version: z.string().optional(),
+  deployment_method: z.enum(['github', 'gitlab', 'git', 'zip', 'local', 'dockerfile', 'docker_compose', 'image']),
+  repo_url: z.string().optional(),
+  repo_branch: z.string().optional(),
+  source_token: z.string().optional(),
+  image: z.string().optional(),
+  dockerfile_path: z.string().optional(),
+  compose_file: z.string().optional(),
+  service_name: z.string().optional(),
+  build_command: z.string().optional(),
+  output_directory: z.string().optional(),
+  package_manager: z.string().optional(),
+  start_command: z.string().optional(),
+  working_directory: z.string().optional(),
+  port: z.coerce.number().int().min(1, 'Port is required').max(65535),
+  health_path: z.string().optional(),
+  health_check_grace_seconds: z.coerce.number().int().min(10).max(600),
+  cpu_limit: z.coerce.number().min(0.1).max(64),
+  memory_limit_mb: z.coerce.number().int().min(64).max(262144),
+  storage_limit_mb: z.coerce.number().int().min(128).max(1048576),
+  node_id: z.string().optional(),
+  auto_deploy: z.boolean().optional(),
+  backup_schedule: z.string().optional(),
+  backup_retention_days: z.coerce.number().int().min(1).max(365),
+  no_cache: z.boolean().optional(),
+  migrations: z.boolean().optional(),
+  queue_worker: z.boolean().optional(),
+  scheduler: z.boolean().optional(),
+  spa_fallback: z.boolean().optional(),
+  registry_server: z.string().optional(),
+  registry_username: z.string().optional(),
+  registry_password: z.string().optional(),
+  environment_variables: z.array(z.object({ key: z.string(), value: z.string(), is_secret: z.boolean() })),
+});
+
+type Values = z.infer<typeof schema>;
+
+const STEPS = [
+  { id: 1, title: 'Basics & runtime', description: 'What are you deploying?', icon: Layers },
+  { id: 2, title: 'Source & build', description: 'Where the code comes from', icon: Code2 },
+  { id: 3, title: 'Resources & launch', description: 'Limits, environment, node', icon: Cpu },
+];
+
+export default function NewProjectPage() {
+  const router = useRouter();
+  const [step, setStep] = React.useState(1);
+  const [zipFile, setZipFile] = React.useState<File | null>(null);
+  const [submitting, setSubmitting] = React.useState(false);
+  const [serverError, setServerError] = React.useState<string | null>(null);
+
+  const templatesQuery = useQuery({ queryKey: ['runtime-templates'], queryFn: templatesApi.runtime });
+  const nodesQuery = useQuery({ queryKey: ['nodes'], queryFn: nodesApi.list });
+  const templates = templatesQuery.data ?? [];
+  const nodes = nodesQuery.data ?? [];
+
+  const form = useForm<Values>({
+    resolver: zodResolver(schema),
+    mode: 'onTouched',
+    defaultValues: {
+      name: '', description: '', type: 'application', runtime: 'auto', runtime_version: '', deployment_method: 'github',
+      repo_url: '', repo_branch: 'main', source_token: '', image: '', dockerfile_path: 'Dockerfile', compose_file: 'docker-compose.yml', service_name: '',
+      build_command: '', output_directory: '', package_manager: 'npm', start_command: '', working_directory: '', port: 3000, health_path: '/',
+      health_check_grace_seconds: 60, cpu_limit: 1, memory_limit_mb: 512, storage_limit_mb: 1024, node_id: '', auto_deploy: false,
+      backup_schedule: '', backup_retention_days: 14, no_cache: false, migrations: false, queue_worker: false, scheduler: false, spa_fallback: false,
+      registry_server: 'https://index.docker.io/v1/', registry_username: '', registry_password: '', environment_variables: [],
+    },
+  });
+  const { register, handleSubmit, watch, setValue, trigger, control, formState: { errors } } = form;
+  const { fields: envFields, append: appendEnv, remove: removeEnv } = useFieldArray({ control, name: 'environment_variables' });
+  const values = watch();
+
+  const selectedTemplate = templates.find((t) => t.slug === values.runtime);
+  const method = values.deployment_method;
+  const isNativeRuntime = ['laravel', 'php', 'node', 'next', 'react', 'python', 'django', 'fastapi', 'flask', 'go', 'static'].includes(values.runtime);
+
+  const chooseRuntime = (slug: string) => {
+    setValue('runtime', slug, { shouldValidate: true });
+    const template = templates.find((t) => t.slug === slug);
+    if (template) {
+      if (template.default_port) setValue('port', template.default_port);
+      setValue('health_path', template.health_path || '/');
+      setValue('runtime_version', template.default_version || '');
+      setValue('type', template.category === 'static' ? 'static' : template.category === 'custom' ? 'custom' : 'application');
+    } else {
+      setValue('runtime_version', '');
+    }
+  };
+
+  const chooseMethod = (value: Values['deployment_method']) => {
+    setValue('deployment_method', value);
+    if (value === 'image') chooseRuntime('image');
+    else if (value === 'dockerfile') chooseRuntime('dockerfile');
+    else if (value === 'docker_compose') chooseRuntime('docker_compose');
+    else if (['zip', 'local'].includes(value) && ['image', 'dockerfile', 'docker_compose'].includes(values.runtime)) chooseRuntime('static');
+  };
+
+  const next = async () => {
+    const stepFields: (keyof Values)[][] = [
+      ['name', 'runtime', 'deployment_method', 'type'],
+      ['repo_url', 'image', 'port', 'health_path', 'start_command', 'health_check_grace_seconds', 'build_command', 'dockerfile_path', 'compose_file'],
+      ['cpu_limit', 'memory_limit_mb', 'storage_limit_mb', 'backup_retention_days'],
+    ];
+    const valid = await trigger(stepFields[step - 1] as never);
+    if (!valid) return;
+    if (step === 2) {
+      if (['github', 'gitlab', 'git', 'dockerfile'].includes(method) && !values.repo_url?.trim()) {
+        form.setError('repo_url', { message: 'Repository URL is required for this deployment method' });
+        return;
+      }
+      if (method === 'docker_compose' && !values.repo_url?.trim()) {
+        form.setError('repo_url', { message: 'Repository URL is required for Compose deployments' });
+        return;
+      }
+      if (method === 'image' && !values.image?.trim()) {
+        form.setError('image', { message: 'Docker image reference is required' });
+        return;
+      }
+      if (method === 'zip' && !zipFile) {
+        toast.error('Attach a ZIP archive', { description: 'Upload your project as a .zip file before continuing.' });
+        return;
+      }
+    }
+    setStep((s) => Math.min(3, s + 1));
+  };
+
+  const onSubmit = async (data: Values) => {
+    setSubmitting(true);
+    setServerError(null);
+    const buildConfig: Record<string, unknown> = {};
+    const put = (key: string, value: unknown) => {
+      if (value !== undefined && value !== null && value !== '') buildConfig[key] = value;
+    };
+    if (data.build_command) put('build_command', data.build_command);
+    if (['react', 'next'].includes(data.runtime)) put('output_directory', data.output_directory || 'dist');
+    if (['node', 'next', 'react'].includes(data.runtime) && data.package_manager && data.package_manager !== 'auto') put('package_manager', data.package_manager);
+    if (['laravel', 'php'].includes(data.runtime)) {
+      buildConfig.migrations = Boolean(data.migrations);
+      buildConfig.queue_worker = Boolean(data.queue_worker);
+      buildConfig.scheduler = Boolean(data.scheduler);
+    }
+    if (data.runtime === 'dockerfile') put('dockerfile_path', data.dockerfile_path || 'Dockerfile');
+    if (data.runtime === 'docker_compose') {
+      put('compose_file', data.compose_file || 'docker-compose.yml');
+      put('service_name', data.service_name);
+    }
+    if (data.runtime === 'react' || data.runtime === 'static') buildConfig.spa_fallback = Boolean(data.spa_fallback);
+    if (data.runtime === 'image' && data.registry_username) {
+      put('registry_server', data.registry_server || 'https://index.docker.io/v1/');
+      put('registry_username', data.registry_username);
+      if (data.registry_password) buildConfig.registry_password = data.registry_password;
+    }
+    buildConfig.no_cache = Boolean(data.no_cache);
+
+    const payload: Record<string, unknown> = {
+      name: data.name,
+      description: data.description || null,
+      type: data.type,
+      runtime: data.runtime,
+      runtime_version: data.runtime_version || null,
+      deployment_method: data.deployment_method,
+      repo_url: ['github', 'gitlab', 'git', 'dockerfile', 'docker_compose'].includes(data.deployment_method) ? data.repo_url : null,
+      repo_branch: data.repo_branch || 'main',
+      source_token: data.source_token || null,
+      image: data.deployment_method === 'image' ? data.image : null,
+      build_config: buildConfig,
+      start_command: data.start_command || null,
+      working_directory: data.working_directory || null,
+      port: data.port,
+      health_path: data.health_path ?? '',
+      health_check_grace_seconds: data.health_check_grace_seconds,
+      cpu_limit: data.cpu_limit,
+      memory_limit_mb: data.memory_limit_mb,
+      storage_limit_mb: data.storage_limit_mb,
+      node_id: data.node_id || null,
+      auto_deploy: Boolean(data.auto_deploy),
+      backup_schedule: data.backup_schedule || null,
+      backup_retention_days: data.backup_retention_days,
+      environment_variables: data.environment_variables
+        .filter((v) => v.key.trim() !== '')
+        .map((v) => ({ key: v.key.trim(), value: v.value ?? '', is_secret: Boolean(v.is_secret), build_time: false })),
+    };
+
+    try {
+      let created;
+      if (zipFile) {
+        // Create the project first, then stream the archive through the dedicated upload endpoint.
+        created = await projectsApi.create(payload);
+        await projectsApi.uploadSource(created.id, zipFile);
+      } else {
+        created = await projectsApi.create(payload);
+      }
+      toast.success('Project created', { description: 'Trigger the first deployment from the project page.' });
+      router.push(`/projects/${created.id}`);
+    } catch (error) {
+      if (error instanceof ApiError) {
+        setServerError(error.message);
+        const firstField = Object.keys(error.errors)[0];
+        if (firstField) {
+          toast.error('Please review the form', { description: error.errors[firstField]?.[0] || error.message });
+        } else {
+          toast.error(error.message);
+        }
+      } else {
+        setServerError('Unable to create project.');
+        toast.error(getErrorMessage(error));
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Create a project"
+        description="Pick a runtime, connect your source and launch an isolated container on one of your nodes."
+        actions={<Button variant="secondary" asChild><Link href="/projects"><ArrowLeft /> Back to projects</Link></Button>}
+      />
+
+      {/* Stepper */}
+      <div className="grid gap-3 sm:grid-cols-3">
+        {STEPS.map((s) => {
+          const Icon = s.icon;
+          const active = step === s.id;
+          const done = step > s.id;
+          return (
+            <button key={s.id} type="button" onClick={() => s.id < step && setStep(s.id)} className={cn('flex items-center gap-3 rounded-2xl border p-4 text-left transition-all', active ? 'border-primary/40 bg-primary/[0.06] shadow-[0_16px_40px_-24px_var(--primary)]' : done ? 'border-success/25 bg-success/[0.04]' : 'border-border bg-card opacity-70')}>
+              <span className={cn('flex size-9 shrink-0 items-center justify-center rounded-xl border text-sm font-semibold', active ? 'border-primary/30 bg-primary/15 text-primary' : done ? 'border-success/30 bg-success/10 text-success' : 'border-border bg-surface-2 text-muted-foreground')}>
+                {done ? <Check className="size-4" /> : <Icon className="size-4" />}
+              </span>
+              <span className="min-w-0">
+                <span className="block text-[10.5px] font-medium uppercase tracking-[0.14em] text-muted-foreground">Step {s.id}</span>
+                <span className="block truncate text-sm font-medium text-foreground">{s.title}</span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {serverError ? <div className="rounded-xl border border-danger/25 bg-danger/[0.06] px-4 py-3 text-sm text-danger">{serverError}</div> : null}
+
+      <form onSubmit={handleSubmit(onSubmit)}>
+        <div className="grid gap-5 xl:grid-cols-[1fr_340px]">
+          <div className="min-w-0 space-y-5">
+            {step === 1 ? (
+              <>
+                <Card>
+                  <CardHeader><CardTitle>Project details</CardTitle><CardDescription>Give this project a name you will recognise in the dashboard.</CardDescription></CardHeader>
+                  <CardContent className="grid gap-4 sm:grid-cols-2">
+                    <Field label="Project name" htmlFor="name" required error={errors.name?.message} className="sm:col-span-2">
+                      <Input id="name" placeholder="e.g. Personal portfolio, Discord bot API, Inventory tracker" {...register('name')} />
+                    </Field>
+                    <Field label="Description" htmlFor="description" error={errors.description?.message} className="sm:col-span-2" hint="Optional. A short note about what this project does.">
+                      <Textarea id="description" placeholder="What does this project do?" rows={2} {...register('description')} />
+                    </Field>
+                    <Field label="Project type" htmlFor="type" error={errors.type?.message}>
+                      <NativeSelect id="type" {...register('type')}>
+                        <option value="application">Application / API</option>
+                        <option value="static">Static website</option>
+                        <option value="custom">Custom / container</option>
+                      </NativeSelect>
+                    </Field>
+                    <Field label="Deployment method" htmlFor="method" error={errors.deployment_method?.message}>
+                      <NativeSelect id="method" value={method} onChange={(e) => chooseMethod(e.target.value as Values['deployment_method'])}>
+                        {DEPLOYMENT_METHODS.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
+                      </NativeSelect>
+                    </Field>
+                  </CardContent>
+                </Card>
+
+                <Card>
+                  <CardHeader><CardTitle>Runtime</CardTitle><CardDescription>Choose a template or let Cloud Panel auto-detect the framework from your repository.</CardDescription></CardHeader>
+                  <CardContent>
+                    <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                      <button type="button" onClick={() => chooseRuntime('auto')} className={cn('flex items-center gap-3 rounded-xl border p-3 text-left transition-all', values.runtime === 'auto' ? 'border-primary/50 bg-primary/[0.07] ring-2 ring-primary/15' : 'border-border bg-surface/40 hover:border-border-strong')}>
+                        <RuntimeMark runtime="auto" />
+                        <div className="min-w-0"><p className="text-[13px] font-medium">Auto-detect</p><p className="truncate text-[11.5px] text-muted-foreground">Inspect files and choose</p></div>
+                      </button>
+                      {templates.map((t) => (
+                        <button key={t.slug} type="button" onClick={() => chooseRuntime(t.slug)} disabled={['dockerfile', 'docker_compose', 'image'].includes(t.slug)} className={cn('flex items-center gap-3 rounded-xl border p-3 text-left transition-all disabled:cursor-not-allowed disabled:opacity-40', values.runtime === t.slug ? 'border-primary/50 bg-primary/[0.07] ring-2 ring-primary/15' : 'border-border bg-surface/40 hover:border-border-strong')}>
+                          <RuntimeMark runtime={t.slug} />
+                          <div className="min-w-0"><p className="truncate text-[13px] font-medium">{t.name}</p><p className="truncate text-[11.5px] text-muted-foreground">{t.category === 'static' ? 'Static hosting' : t.default_version ? `Default ${t.default_version}` : 'Custom build'}</p></div>
+                        </button>
+                      ))}
+                    </div>
+                    {selectedTemplate?.description ? <p className="mt-4 rounded-xl border border-border bg-surface/50 px-3.5 py-3 text-[12.5px] leading-relaxed text-muted-foreground">{selectedTemplate.description}</p> : null}
+                    {selectedTemplate && selectedTemplate.version_options.length > 0 ? (
+                      <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                        <Field label="Runtime version" htmlFor="runtime_version" hint="Versions available in this template.">
+                          <NativeSelect id="runtime_version" {...register('runtime_version')}>
+                            {selectedTemplate.version_options.map((v) => <option key={v} value={v}>{v}</option>)}
+                          </NativeSelect>
+                        </Field>
+                      </div>
+                    ) : null}
+                  </CardContent>
+                </Card>
+              </>
+            ) : null}
+
+            {step === 2 ? (
+              <>
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="flex items-center gap-2"><GitBranch className="size-4 text-primary" /> Source</CardTitle>
+                    <CardDescription>{DEPLOYMENT_METHODS.find((m) => m.value === method)?.description}</CardDescription>
+                  </CardHeader>
+                  <CardContent className="grid gap-4 sm:grid-cols-2">
+                    {['github', 'gitlab', 'git', 'dockerfile', 'docker_compose'].includes(method) ? (
+                      <>
+                        <Field label={method === 'github' ? 'Repository' : 'Repository URL'} htmlFor="repo_url" required error={errors.repo_url?.message} className="sm:col-span-2" hint={method === 'github' ? 'Use owner/repo or a full https://github.com/owner/repo.git URL.' : method === 'gitlab' ? 'Use group/project or a full GitLab repository URL.' : 'HTTPS Git URL. Private repositories can authenticate with an access token.'}>
+                          <Input id="repo_url" placeholder={method === 'github' ? 'octocat/hello-world' : method === 'gitlab' ? 'group/project' : 'https://git.example.com/team/app.git'} {...register('repo_url')} />
+                        </Field>
+                        <Field label="Branch" htmlFor="repo_branch" error={errors.repo_branch?.message}>
+                          <Input id="repo_branch" placeholder="main" {...register('repo_branch')} />
+                        </Field>
+                        <Field label="Access token" htmlFor="source_token" hint="Optional. Stored encrypted and never logged.">
+                          <PasswordInput id="source_token" placeholder="ghp_… or glpat-…" autoComplete="off" {...register('source_token')} />
+                        </Field>
+                        {method === 'github' ? (
+                          <label className="flex items-center justify-between gap-4 rounded-xl border border-border bg-surface/50 p-3.5 sm:col-span-2">
+                            <span><span className="block text-[13px] font-medium">Auto-deploy on push</span><span className="block text-xs text-muted-foreground">A signed GitHub webhook URL is generated after creation. Only pushes to this branch deploy.</span></span>
+                            <Switch checked={Boolean(values.auto_deploy)} onCheckedChange={(v) => setValue('auto_deploy', v)} />
+                          </label>
+                        ) : null}
+                      </>
+                    ) : null}
+
+                    {method === 'image' ? (
+                      <>
+                        <Field label="Docker image" htmlFor="image" required error={errors.image?.message} className="sm:col-span-2" hint="Any public or private registry image, e.g. ghcr.io/you/app:latest or nginx:1.27-alpine.">
+                          <Input id="image" placeholder="ghcr.io/username/app:latest" {...register('image')} />
+                        </Field>
+                        <Field label="Registry server" htmlFor="registry_server"><Input id="registry_server" placeholder="https://index.docker.io/v1/" {...register('registry_server')} /></Field>
+                        <Field label="Registry username" htmlFor="registry_username"><Input id="registry_username" autoComplete="off" {...register('registry_username')} /></Field>
+                        <Field label="Registry password / token" htmlFor="registry_password" className="sm:col-span-2" hint="Encrypted at rest. Leave empty for public images."><PasswordInput id="registry_password" autoComplete="new-password" {...register('registry_password')} /></Field>
+                      </>
+                    ) : null}
+
+                    {['zip', 'local'].includes(method) ? (
+                      <div className="sm:col-span-2">
+                        <label className={cn('flex cursor-pointer flex-col items-center justify-center rounded-2xl border border-dashed p-8 text-center transition-colors', zipFile ? 'border-primary/40 bg-primary/[0.04]' : 'border-border-strong bg-surface/40 hover:border-primary/40 hover:bg-primary/[0.03]')}>
+                          <input type="file" accept=".zip,application/zip" className="sr-only" onChange={(e) => setZipFile(e.target.files?.[0] || null)} />
+                          {zipFile ? <FileArchive className="size-8 text-primary" /> : <UploadCloud className="size-8 text-muted-foreground" />}
+                          <p className="mt-3 text-sm font-medium">{zipFile ? zipFile.name : 'Drop or select a ZIP archive'}</p>
+                          <p className="mt-1 text-xs text-muted-foreground">{zipFile ? `${(zipFile.size / 1024 / 1024).toFixed(2)} MB selected · click to replace` : 'Up to 512 MB. A single top-level folder is unwrapped automatically. .git and node_modules are not required.'}</p>
+                        </label>
+                        {method === 'local' ? <p className="mt-2 text-xs text-muted-foreground">You can also leave this empty and deploy later with <code className="rounded bg-surface-2 px-1.5 py-0.5 font-mono">cloudctl deploy</code> from your machine.</p> : null}
+                      </div>
+                    ) : null}
+                  </CardContent>
+                </Card>
+
+                <Card>
+                  <CardHeader><CardTitle className="flex items-center gap-2"><Settings2 className="size-4 text-primary" /> Build &amp; startup</CardTitle><CardDescription>Override commands only when your project needs something different from the runtime defaults.</CardDescription></CardHeader>
+                  <CardContent className="grid gap-4 sm:grid-cols-2">
+                    {['dockerfile', 'docker_compose'].includes(method) || !isNativeRuntime ? (
+                      <>
+                        {method === 'dockerfile' ? <Field label="Dockerfile path" htmlFor="dockerfile_path" hint="Relative to the repository root."><Input id="dockerfile_path" placeholder="Dockerfile" {...register('dockerfile_path')} /></Field> : null}
+                        {method === 'docker_compose' ? (
+                          <>
+                            <Field label="Compose file" htmlFor="compose_file"><Input id="compose_file" placeholder="docker-compose.yml" {...register('compose_file')} /></Field>
+                            <Field label="Primary service" htmlFor="service_name" hint="Leave empty to use the first service in the compose file."><Input id="service_name" placeholder="web" {...register('service_name')} /></Field>
+                          </>
+                        ) : null}
+                      </>
+                    ) : null}
+
+                    {['node', 'next', 'react', 'python', 'django', 'fastapi', 'flask', 'go'].includes(values.runtime) || method === 'dockerfile' || method === 'image' ? (
+                      <>
+                        {['node', 'next', 'react'].includes(values.runtime) ? (
+                          <Field label="Package manager" htmlFor="package_manager">
+                            <NativeSelect id="package_manager" {...register('package_manager')}>
+                              <option value="auto">Auto-detect from lockfile</option><option value="npm">npm</option><option value="pnpm">pnpm</option><option value="yarn">yarn</option>
+                            </NativeSelect>
+                          </Field>
+                        ) : null}
+                        {!['node', 'next', 'react', 'static', 'laravel', 'php'].includes(values.runtime) || method === 'dockerfile' || method === 'image' ? (
+                          <Field label="Build command" htmlFor="build_command" hint={values.runtime === 'go' ? 'Default: CGO_ENABLED=0 GOOS=linux go build -o /out/app .' : 'Run inside the isolated Docker build environment.'} error={errors.build_command?.message}>
+                            <Input id="build_command" placeholder={values.runtime === 'go' ? 'go build -o /out/app ./cmd/server' : 'e.g. npm run build'} {...register('build_command')} />
+                          </Field>
+                        ) : null}
+                        {['react', 'next'].includes(values.runtime) ? (
+                          <Field label="Build output directory" htmlFor="output_directory" hint="React/Vite: dist (or build for CRA). Next.js serves the full build and ignores this."><Input id="output_directory" placeholder="dist" {...register('output_directory')} /></Field>
+                        ) : null}
+                      </>
+                    ) : null}
+
+                    {values.runtime !== 'static' && values.runtime !== 'react' ? (
+                      <Field label="Start command" htmlFor="start_command" hint="Executed inside the container. Leave empty to use the image or runtime default. Use {{PORT}} for the app port." className="sm:col-span-2" error={errors.start_command?.message}>
+                        <Input id="start_command" className="font-mono text-[12.5px]" placeholder={values.runtime === 'next' ? 'npm run start -- -p 3000 -H 0.0.0.0' : values.runtime === 'node' ? 'npm run start' : 'e.g. uvicorn main:app --host 0.0.0.0 --port 8000'} {...register('start_command')} />
+                      </Field>
+                    ) : null}
+
+                    {['laravel', 'php'].includes(values.runtime) ? (
+                      <div className="grid gap-2.5 sm:col-span-2 sm:grid-cols-3">
+                        {[
+                          { key: 'migrations' as const, label: 'Run migrations', hint: 'php artisan migrate --force on boot' },
+                          { key: 'queue_worker' as const, label: 'Queue worker', hint: 'php artisan queue:work in background' },
+                          { key: 'scheduler' as const, label: 'Scheduler', hint: 'php artisan schedule:work in background' },
+                        ].map((item) => (
+                          <label key={item.key} className="flex cursor-pointer items-start gap-3 rounded-xl border border-border bg-surface/50 p-3.5">
+                            <Switch checked={Boolean(values[item.key])} onCheckedChange={(v) => setValue(item.key, v)} />
+                            <span><span className="block text-[13px] font-medium">{item.label}</span><span className="mt-0.5 block text-[11.5px] leading-snug text-muted-foreground">{item.hint}</span></span>
+                          </label>
+                        ))}
+                      </div>
+                    ) : null}
+
+                    {['react', 'static'].includes(values.runtime) ? (
+                      <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface/50 p-3.5 sm:col-span-2">
+                        <span><span className="block text-[13px] font-medium">SPA fallback routing</span><span className="block text-xs text-muted-foreground">Serve index.html for unknown paths (React Router). Disable for multi-page static sites.</span></span>
+                        <Switch checked={Boolean(values.spa_fallback)} onCheckedChange={(v) => setValue('spa_fallback', v)} />
+                      </label>
+                    ) : null}
+
+                    <Field label="Container port" htmlFor="port" required error={errors.port?.message} hint="The port your app listens on inside the container. Traefik routes domains to it."><Input id="port" type="number" {...register('port')} /></Field>
+                    <Field label="Health check path" htmlFor="health_path" error={errors.health_path?.message} hint="HTTP path checked from inside the container. Leave empty to use the running state only."><Input id="health_path" placeholder="/" {...register('health_path')} /></Field>
+                    <Field label="Health check grace period (seconds)" htmlFor="grace" error={errors.health_check_grace_seconds?.message} hint="How long to wait for the app to become healthy before failing the deployment."><Input id="grace" type="number" {...register('health_check_grace_seconds')} /></Field>
+                    <Field label="Working directory" htmlFor="working_directory" error={errors.working_directory?.message} hint="Optional absolute path inside the container, e.g. /app."><Input id="working_directory" placeholder="/app" {...register('working_directory')} /></Field>
+                    <label className="flex items-center gap-3 rounded-xl border border-border bg-surface/50 p-3.5 sm:col-span-2">
+                      <input type="checkbox" className="size-4 accent-[var(--primary)]" {...register('no_cache')} />
+                      <span><span className="block text-[13px] font-medium">Build without Docker cache</span><span className="block text-xs text-muted-foreground">Slower, but guarantees fresh dependencies. Recommended after dependency changes.</span></span>
+                    </label>
+                  </CardContent>
+                </Card>
+              </>
+            ) : null}
+
+            {step === 3 ? (
+              <>
+                <Card>
+                  <CardHeader><CardTitle className="flex items-center gap-2"><Cpu className="size-4 text-primary" /> Resource limits</CardTitle><CardDescription>CPU and memory are enforced by Docker cgroups. Storage limits are tracked and alerted on the node.</CardDescription></CardHeader>
+                  <CardContent className="grid gap-4 sm:grid-cols-3">
+                    <Field label="CPU limit (vCPU)" htmlFor="cpu_limit" error={errors.cpu_limit?.message}><Input id="cpu_limit" type="number" step="0.1" min="0.1" {...register('cpu_limit')} /></Field>
+                    <Field label="Memory limit (MB)" htmlFor="memory_limit_mb" error={errors.memory_limit_mb?.message}><Input id="memory_limit_mb" type="number" min="64" step="64" {...register('memory_limit_mb')} /></Field>
+                    <Field label="Storage limit (MB)" htmlFor="storage_limit_mb" error={errors.storage_limit_mb?.message}><Input id="storage_limit_mb" type="number" min="128" step="128" {...register('storage_limit_mb')} /></Field>
+                  </CardContent>
+                </Card>
+
+                <Card>
+                  <CardHeader><CardTitle>Environment variables</CardTitle><CardDescription>Injected at container start. Secret values are encrypted in the database and masked in API responses.</CardDescription></CardHeader>
+                  <CardContent className="space-y-2.5">
+                    {envFields.length === 0 ? <p className="rounded-xl border border-dashed border-border px-4 py-5 text-center text-[13px] text-muted-foreground">No variables yet. Add APP_KEY, API tokens or feature flags — you can also add them after creating the project.</p> : null}
+                    {envFields.map((field, index) => (
+                      <div key={field.id} className="grid gap-2 sm:grid-cols-[1fr_1.4fr_auto_auto]">
+                        <Input placeholder="KEY_NAME" className="font-mono text-[12.5px]" {...register(`environment_variables.${index}.key`)} />
+                        <Input placeholder="value" className="font-mono text-[12.5px]" {...register(`environment_variables.${index}.value`)} />
+                        <label className="flex items-center gap-2 rounded-lg border border-border bg-surface px-3 text-xs text-muted-foreground">
+                          <input type="checkbox" className="size-3.5 accent-[var(--primary)]" {...register(`environment_variables.${index}.is_secret`)} /> Secret
+                        </label>
+                        <Button type="button" variant="ghost" size="icon" onClick={() => removeEnv(index)} aria-label="Remove variable"><Trash2 /></Button>
+                      </div>
+                    ))}
+                    <Button type="button" variant="secondary" size="sm" onClick={() => appendEnv({ key: '', value: '', is_secret: false })}><Plus /> Add variable</Button>
+                  </CardContent>
+                </Card>
+
+                <Card>
+                  <CardHeader><CardTitle>Placement &amp; protection</CardTitle><CardDescription>Choose where the project runs and how it should be protected.</CardDescription></CardHeader>
+                  <CardContent className="grid gap-4 sm:grid-cols-2">
+                    <Field label="Node" htmlFor="node_id" hint="Auto-select picks the least loaded healthy web/general node. Unhealthy nodes are never used." className="sm:col-span-2">
+                      <NativeSelect id="node_id" {...register('node_id')}>
+                        <option value="">Auto-select a healthy node</option>
+                        {nodes.map((n) => <option key={n.id} value={n.id} disabled={n.status !== 'online' || n.maintenance_mode}>{n.name} — {n.maintenance_mode ? 'maintenance' : n.status}{n.location ? ` · ${n.location}` : ''}</option>)}
+                      </NativeSelect>
+                    </Field>
+                    <Field label="Scheduled backups" htmlFor="backup_schedule" hint="Backups are stored outside the project container.">
+                      <NativeSelect id="backup_schedule" {...register('backup_schedule')}>
+                        <option value="">Manual only</option><option value="hourly">Every hour</option><option value="every_6_hours">Every 6 hours</option><option value="daily">Daily</option><option value="weekly">Weekly</option>
+                      </NativeSelect>
+                    </Field>
+                    <Field label="Backup retention (days)" htmlFor="backup_retention_days" error={errors.backup_retention_days?.message}><Input id="backup_retention_days" type="number" min="1" max="365" {...register('backup_retention_days')} /></Field>
+                    {!nodes.some((n) => n.status === 'online' && !n.maintenance_mode) ? (
+                      <div className="rounded-xl border border-warning/25 bg-warning/[0.05] p-3.5 text-[12.5px] leading-relaxed text-warning sm:col-span-2">
+                        No healthy nodes are available right now. You can still create the project as a draft, but deployments will wait until a node agent comes online.
+                      </div>
+                    ) : null}
+                  </CardContent>
+                </Card>
+              </>
+            ) : null}
+          </div>
+
+          {/* Summary sidebar */}
+          <div className="space-y-4 xl:sticky xl:top-24 xl:self-start">
+            <Card className="overflow-hidden">
+              <div className="relative border-b border-border bg-gradient-to-br from-primary/15 via-transparent to-accent/10 p-5">
+                <div className="pointer-events-none absolute inset-0 bg-grid opacity-25" />
+                <div className="relative flex items-center gap-3">
+                  <RuntimeMark runtime={values.runtime} className="size-11 rounded-xl" />
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold">{values.name || 'Untitled project'}</p>
+                    <p className="truncate text-xs text-muted-foreground">{DEPLOYMENT_METHODS.find((m) => m.value === method)?.label}</p>
+                  </div>
+                </div>
+              </div>
+              <CardContent className="space-y-3 p-5 pt-5 text-[13px]">
+                <div className="flex justify-between gap-3"><span className="text-muted-foreground">Runtime</span><span className="text-right font-medium">{values.runtime === 'auto' ? 'Auto-detect' : selectedTemplate?.name || values.runtime}{values.runtime_version ? ` ${values.runtime_version}` : ''}</span></div>
+                <div className="flex justify-between gap-3"><span className="text-muted-foreground">Port</span><span className="font-mono">{values.port || '—'}</span></div>
+                <div className="flex justify-between gap-3"><span className="text-muted-foreground">Resources</span><span className="text-right font-medium">{values.cpu_limit} vCPU · {values.memory_limit_mb} MB</span></div>
+                <div className="flex justify-between gap-3"><span className="text-muted-foreground">Health path</span><span className="font-mono">{values.health_path || '—'}</span></div>
+                <div className="flex justify-between gap-3"><span className="text-muted-foreground">Node</span><span className="text-right font-medium">{nodes.find((n) => n.id === values.node_id)?.name || 'Auto-select'}</span></div>
+                {method === 'image' ? <Badge variant="info" className="w-fit">Prebuilt image — no build step</Badge> : null}
+                {['zip', 'local'].includes(method) ? <Badge variant={zipFile ? 'success' : 'warning'} className="w-fit">{zipFile ? `Archive: ${zipFile.name}` : 'Archive not attached yet'}</Badge> : null}
+                {values.runtime === 'laravel' ? <Badge variant="purple" className="w-fit">PHP-FPM + Nginx + Composer</Badge> : null}
+              </CardContent>
+            </Card>
+
+            <div className="flex flex-col gap-2">
+              {step > 1 ? <Button type="button" variant="secondary" onClick={() => setStep((s) => s - 1)}><ArrowLeft /> Previous step</Button> : null}
+              {step < 3 ? (
+                <Button type="button" onClick={() => void next()}>Continue <ArrowRight /></Button>
+              ) : (
+                <Button type="submit" size="lg" loading={submitting}><Rocket /> Create project</Button>
+              )}
+              <Button type="button" variant="ghost" asChild><Link href="/projects">Cancel</Link></Button>
+            </div>
+            <p className="px-2 text-center text-[11.5px] leading-relaxed text-muted-foreground">Nothing is built until you trigger the first deployment. You can review every setting before then.</p>
+          </div>
+        </div>
+      </form>
+    </div>
+  );
+}

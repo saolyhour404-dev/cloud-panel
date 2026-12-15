@@ -1,0 +1,314 @@
+name: cloud-panel
+
+# Cloud Panel — private personal cloud control plane.
+# Copy .env.example to .env, fill in the values, then run: docker compose up -d --build
+# Nothing except Traefik (80/443) is published to the host by default.
+
+x-api-env: &api-env
+  APP_NAME: "Cloud Panel"
+  APP_ENV: production
+  APP_DEBUG: "false"
+  APP_KEY: ${APP_KEY:?Set APP_KEY in .env (php artisan key:generate --show)}
+  APP_URL: https://${PANEL_DOMAIN:?Set PANEL_DOMAIN in .env}
+  APP_TIMEZONE: UTC
+  LOG_CHANNEL: stderr
+  LOG_LEVEL: info
+  DB_CONNECTION: pgsql
+  DB_HOST: postgres
+  DB_PORT: "5432"
+  DB_DATABASE: ${DB_DATABASE:-cloudpanel}
+  DB_USERNAME: ${DB_USERNAME:-cloudpanel}
+  DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+  REDIS_CLIENT: predis
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  REDIS_PASSWORD: "null"
+  CACHE_STORE: redis
+  QUEUE_CONNECTION: redis
+  SESSION_DRIVER: database
+  SESSION_LIFETIME: "720"
+  SESSION_ENCRYPT: "false"
+  SESSION_DOMAIN: "null"
+  SESSION_SECURE_COOKIE: ${SESSION_SECURE_COOKIE:-true}
+  SANCTUM_STATEFUL_DOMAINS: ${PANEL_DOMAIN},localhost:3000,localhost:8000,127.0.0.1:3000,127.0.0.1:8000
+  FRONTEND_URL: https://${PANEL_DOMAIN}
+  CORS_ALLOWED_ORIGINS: https://${PANEL_DOMAIN}
+  PANEL_NAME: ${PANEL_NAME:-Cloud Panel}
+  PANEL_URL: https://${PANEL_DOMAIN}
+  PANEL_DEFAULT_DOMAIN: ${PANEL_DEFAULT_DOMAIN:-}
+  PANEL_INTERNAL_DOMAIN: ${PANEL_INTERNAL_DOMAIN:-}
+  PANEL_PUBLIC_IP: ${PANEL_PUBLIC_IP:-}
+  PANEL_NODE_LOCATION: ${PANEL_NODE_LOCATION:-}
+  ACME_EMAIL: ${ACME_EMAIL:-}
+  TRAEFIK_NETWORK: cloud-panel
+  TRAEFIK_CERT_RESOLVER: letsencrypt
+  TRAEFIK_DNS_CHALLENGE_RESOLVER: cloudflare
+  WS_PUBLIC_URL: ${WS_PUBLIC_URL}
+  WS_GATEWAY_PORT: "8081"
+  TERMINAL_TICKET_TTL: "60"
+  TERMINAL_IDLE_TIMEOUT: "900"
+  TERMINAL_MAX_DURATION: "14400"
+  LOCAL_AGENT_URL: http://agent:9090
+  LOCAL_AGENT_TOKEN: ${AGENT_TOKEN}
+  AGENT_HEARTBEAT_INTERVAL: "30"
+  AGENT_OFFLINE_AFTER: "90"
+  AGENT_BUILD_TIMEOUT: "2400"
+  ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
+  ADMIN_NAME: ${ADMIN_NAME:-Administrator}
+  ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+  BACKUP_DISK: ${BACKUP_DISK:-local}
+  BACKUP_LOCAL_ROOT: /var/www/html/storage/app/backups
+  BACKUP_RETENTION_DAYS: "14"
+  BACKUP_S3_KEY: ${BACKUP_S3_KEY:-}
+  BACKUP_S3_SECRET: ${BACKUP_S3_SECRET:-}
+  BACKUP_S3_REGION: ${BACKUP_S3_REGION:-}
+  BACKUP_S3_BUCKET: ${BACKUP_S3_BUCKET:-}
+  BACKUP_S3_ENDPOINT: ${BACKUP_S3_ENDPOINT:-}
+  BACKUP_S3_USE_PATH_STYLE: ${BACKUP_S3_USE_PATH_STYLE:-false}
+  MAIL_MAILER: ${MAIL_MAILER:-log}
+  GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+  CLOUDFLARE_API_BASE: https://api.cloudflare.com/client/v4
+
+x-api-service: &api-service
+  build:
+    context: .
+    dockerfile: infrastructure/docker/api.Dockerfile
+  image: cloud-panel-api:latest
+  restart: unless-stopped
+  environment: *api-env
+  volumes:
+    - api_storage:/var/www/html/storage
+    - ./data/backups:/var/www/html/storage/app/backups
+  networks:
+    - cloud-panel
+
+services:
+  traefik-init:
+    image: alpine:3.20
+    container_name: cp-traefik-init
+    restart: "no"
+    command: ["sh", "-c", "touch /letsencrypt/acme.json && chmod 600 /letsencrypt/acme.json"]
+    volumes:
+      - traefik_letsencrypt:/letsencrypt
+
+  traefik:
+    image: traefik:v3.3
+    container_name: cp-traefik
+    restart: unless-stopped
+    depends_on:
+      traefik-init:
+        condition: service_completed_successfully
+    command:
+      - --global.sendAnonymousUsage=false
+      - --api.dashboard=false
+      - --api.insecure=false
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --providers.docker.network=cloud-panel
+      - --providers.docker.watch=true
+      - --entrypoints.web.address=:80
+      - --entrypoints.websecure.address=:443
+      - --certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:-admin@example.com}
+      - --certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json
+      - --certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=web
+      - --certificatesresolvers.cloudflare.acme.email=${ACME_EMAIL:-admin@example.com}
+      - --certificatesresolvers.cloudflare.acme.storage=/letsencrypt/acme.json
+      - --certificatesresolvers.cloudflare.acme.dnschallenge.provider=cloudflare
+      - --certificatesresolvers.cloudflare.acme.dnschallenge.resolvers=1.1.1.1:53,8.8.8.8:53
+      - --log.level=INFO
+      - --accesslog=true
+      - --accesslog.fields.headers.names.Authorization=drop
+      - --accesslog.fields.headers.names.Cookie=drop
+    environment:
+      CF_DNS_API_TOKEN: ${CF_DNS_API_TOKEN:-}
+      CF_API_EMAIL: ${CF_API_EMAIL:-}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - traefik_letsencrypt:/letsencrypt
+    networks:
+      - cloud-panel
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_DATABASE:-cloudpanel}
+      POSTGRES_USER: ${DB_USERNAME:-cloudpanel}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      TZ: UTC
+    volumes:
+      - cp_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USERNAME:-cloudpanel} -d ${DB_DATABASE:-cloudpanel}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks:
+      - cloud-panel
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
+    volumes:
+      - cp_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks:
+      - cloud-panel
+
+  agent:
+    build:
+      context: apps/agent
+    image: cloud-panel-agent:latest
+    container_name: cloud-panel-agent
+    restart: unless-stopped
+    environment:
+      AGENT_PORT: "9090"
+      AGENT_NODE_NAME: panel-host
+      AGENT_TOKEN: ${AGENT_TOKEN:?Set AGENT_TOKEN in .env (openssl rand -hex 32)}
+      AGENT_STATE_DIR: /var/lib/cloud-panel/agent
+      AGENT_HOST_ROOT: /host
+      AGENT_HELPER_IMAGE: cloud-panel-agent:latest
+      AGENT_TRAEFIK_CONTAINER: cp-traefik
+      PANEL_NETWORK: cloud-panel
+      AGENT_PUBLIC_HOST: ${PANEL_PUBLIC_IP:-127.0.0.1}
+      AGENT_MAX_UPLOAD_MB: "512"
+      AGENT_BUILD_TIMEOUT_MS: "1800000"
+    volumes:
+      # Docker socket is required by the agent only. It is never mounted into workloads or the dashboard.
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /:/host:ro,rslave
+      - agent_state:/var/lib/cloud-panel/agent
+    # Deliberately no "ports": the API reaches the agent over the private cloud-panel network.
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9090/livez >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - cloud-panel
+
+  api:
+    <<: *api-service
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      agent:
+        condition: service_started
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: cloud-panel
+      traefik.http.middlewares.cp-https-redirect.redirectscheme.scheme: https
+      traefik.http.middlewares.cp-https-redirect.redirectscheme.permanent: "true"
+      traefik.http.routers.cp-api.rule: Host(`${PANEL_DOMAIN}`) && (PathPrefix(`/api`) || PathPrefix(`/sanctum`))
+      traefik.http.routers.cp-api.entrypoints: websecure
+      traefik.http.routers.cp-api.priority: "30"
+      traefik.http.routers.cp-api.tls: "true"
+      traefik.http.routers.cp-api.tls.certresolver: letsencrypt
+      traefik.http.routers.cp-api.service: cp-api
+      traefik.http.routers.cp-api-http.rule: Host(`${PANEL_DOMAIN}`) && (PathPrefix(`/api`) || PathPrefix(`/sanctum`))
+      traefik.http.routers.cp-api-http.entrypoints: web
+      traefik.http.routers.cp-api-http.priority: "30"
+      traefik.http.routers.cp-api-http.middlewares: cp-https-redirect
+      traefik.http.services.cp-api.loadbalancer.server.port: "8000"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/api/health >/dev/null || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+
+  queue:
+    <<: *api-service
+    command: ["php", "artisan", "queue:work", "--sleep=2", "--tries=1", "--timeout=3600", "--memory=512"]
+    depends_on:
+      api:
+        condition: service_healthy
+
+  scheduler:
+    <<: *api-service
+    command: ["php", "artisan", "schedule:work"]
+    depends_on:
+      api:
+        condition: service_healthy
+
+  ws-gateway:
+    <<: *api-service
+    command: ["php", "artisan", "panel:ws-gateway", "--host=0.0.0.0", "--port=8081"]
+    depends_on:
+      api:
+        condition: service_healthy
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: cloud-panel
+      traefik.http.routers.cp-ws.rule: Host(`${PANEL_DOMAIN}`) && PathPrefix(`/ws`)
+      traefik.http.routers.cp-ws.entrypoints: websecure
+      traefik.http.routers.cp-ws.priority: "25"
+      traefik.http.routers.cp-ws.tls: "true"
+      traefik.http.routers.cp-ws.tls.certresolver: letsencrypt
+      traefik.http.routers.cp-ws.service: cp-ws
+      traefik.http.routers.cp-ws-http.rule: Host(`${PANEL_DOMAIN}`) && PathPrefix(`/ws`)
+      traefik.http.routers.cp-ws-http.entrypoints: web
+      traefik.http.routers.cp-ws-http.priority: "25"
+      traefik.http.routers.cp-ws-http.middlewares: cp-https-redirect
+      traefik.http.services.cp-ws.loadbalancer.server.port: "8081"
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/dashboard.Dockerfile
+      args:
+        NEXT_PUBLIC_API_BASE: /backend
+        API_INTERNAL_URL: http://api:8000
+    image: cloud-panel-dashboard:latest
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      API_INTERNAL_URL: http://api:8000
+      NEXT_PUBLIC_API_BASE: /backend
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: cloud-panel
+      traefik.http.routers.cp-panel.rule: Host(`${PANEL_DOMAIN}`)
+      traefik.http.routers.cp-panel.entrypoints: websecure
+      traefik.http.routers.cp-panel.priority: "10"
+      traefik.http.routers.cp-panel.tls: "true"
+      traefik.http.routers.cp-panel.tls.certresolver: letsencrypt
+      traefik.http.routers.cp-panel.service: cp-panel
+      traefik.http.routers.cp-panel-http.rule: Host(`${PANEL_DOMAIN}`)
+      traefik.http.routers.cp-panel-http.entrypoints: web
+      traefik.http.routers.cp-panel-http.priority: "10"
+      traefik.http.routers.cp-panel-http.middlewares: cp-https-redirect
+      traefik.http.services.cp-panel.loadbalancer.server.port: "3000"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3000/login >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - cloud-panel
+
+networks:
+  cloud-panel:
+    name: cloud-panel
+    driver: bridge
+
+volumes:
+  cp_postgres_data:
+  cp_redis_data:
+  api_storage:
+  traefik_letsencrypt:
+  agent_state:

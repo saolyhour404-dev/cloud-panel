@@ -1,0 +1,23 @@
+{
+  "name": "cloud-panel",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Private personal cloud infrastructure and deployment panel",
+  "packageManager": "pnpm@10.0.0",
+  "scripts": {
+    "dev:agent": "pnpm --filter @cloud-panel/agent dev",
+    "dev:dashboard": "pnpm --filter @cloud-panel/dashboard dev",
+    "build:agent": "pnpm --filter @cloud-panel/agent build",
+    "build:dashboard": "pnpm --filter @cloud-panel/dashboard build",
+    "build:packages": "pnpm --filter './packages/**' build",
+    "test:agent": "pnpm --filter @cloud-panel/agent test",
+    "cli": "pnpm --filter cloudctl start",
+    "typecheck": "pnpm -r typecheck"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.0"
+  }
+}

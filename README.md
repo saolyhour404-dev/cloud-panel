@@ -1,0 +1,252 @@
+# Cloud Panel — Personal Cloud Infrastructure & Deployment Panel
+
+Cloud Panel is a **private, self-hosted personal cloud control plane**. It gives one operator a single premium dashboard to deploy and manage:
+
+- Web projects: Laravel, PHP, Node.js, Next.js, React/Vite, Python, Django, FastAPI, Flask, Go, static sites, Dockerfiles, Docker Compose stacks and prebuilt images
+- Game servers: Minecraft Java (Vanilla, Paper, Purpur, Fabric, Forge, NeoForge, Velocity, Waterfall), Minecraft Bedrock, SA-MP, FiveM, Terraria and custom images
+- Databases: PostgreSQL, MySQL, MariaDB and Redis
+- Domains, Traefik routing, Let's Encrypt certificates and Cloudflare DNS
+- VPS nodes running a secure Docker agent, with SSH keys, backups, monitoring, alerts, terminals, consoles and a file manager
+
+It is **not** a hosting business: there is no registration, billing, subscriptions, reseller logic, hosting plans or multi-tenant access. Every authenticated account is an administrator, and the API is admin-only.
+
+> Verified locally against a real Docker Engine: static-site ZIP deployment with health check, zero-downtime routing replacement, rollback, project volume backup/restore, PostgreSQL provisioning and SQL dump, Paper Minecraft + SFTP sidecar provisioning, web terminal through the WebSocket gateway, CLI deploy/rollback, and a browser smoke test of every dashboard page with zero console errors.
+
+---
+
+## Architecture
+
+```
+                         ┌─────────────────────────────────────────────┐
+  Browser  ──HTTPS──────▶│  Traefik v3 (only public entry point)       │
+                         │  :80 / :443 · Let's Encrypt · Docker labels │
+                         └───────┬───────────────┬──────────────┬──────┘
+                                 │               │              │
+                    panel.domain│      /api/*   │     /ws      │ Host rules for projects
+                                 ▼               ▼              ▼
+                      ┌─────────────────┐ ┌──────────────┐ ┌────────────────────┐
+                      │ Next.js 16      │ │ Laravel 12   │ │ Workload containers│
+                      │ dashboard       │ │ REST API     │ │ projects, DBs,     │
+                      │ (UI only)       │ │ + WS gateway │ │ game servers       │
+                      └────────┬────────┘ └──────┬───────┘ └────────────────────┘
+                               │ /backend rewrite│ signed HMAC-SHA256 requests
+                               └─────────────────┘ │
+                                                   ▼
+                                   ┌──────────────────────────────┐
+                                   │ Node.js agent (one per node) │
+                                   │ Docker socket, builds, files │
+                                   │ terminals, metrics, backups  │
+                                   └──────────────────────────────┘
+                                                   │
+                                   PostgreSQL · Redis · queues · scheduler
+```
+
+| Component | Path | Responsibility |
+|---|---|---|
+| Dashboard | `apps/dashboard` | Next.js 16, TypeScript, Tailwind CSS v4, shadcn/ui-style primitives, Lucide, TanStack Query, React Hook Form + Zod, Recharts, xterm.js. UI only — never sees agent tokens, Docker socket or infrastructure credentials. |
+| Control plane API | `apps/api` | Laravel 12 REST API, Sanctum SPA sessions + personal tokens, admin-only middleware, encrypted secrets, queues, scheduler, deployment engine, domains, databases, game servers, backups, monitoring, Cloudflare, audit log. |
+| Node agent | `apps/agent` | Node.js/TypeScript service on each VPS. Holds the Docker socket; builds isolated images, runs hardened containers, streams logs/terminals, manages files and volume backups. Every request is HMAC-signed by the API. |
+| CLI | `apps/cli` (`cloudctl`) | Login, package + upload a local folder, deploy with live logs, status, logs, restart/stop/start, domains and env vars. |
+| Shared packages | `packages/types`, `packages/shared` | API contracts and formatting/status helpers shared by dashboard and CLI. |
+| Infrastructure | `infrastructure/`, `docker-compose.yml` | API/dashboard Dockerfiles, Traefik config, cloud-init, agent installer, legacy Nginx example. |
+| Docs | `docs/` | Installation, VPS prep, domains, Cloudflare, SSL, backups, troubleshooting, development, architecture, security, games, CLI. |
+
+### Trust boundaries
+
+- The browser talks only to Traefik → Next.js/Laravel/gateway. It never talks to Docker or an agent directly.
+- The Laravel API signs every agent request: `HMAC-SHA256(token, timestamp + method + path?query + sha256(raw body))`, with a 5-minute replay window. See `apps/api/app/Services/Agent/AgentSigner.php` and `apps/agent/src/auth.ts`.
+- Agents are not published publicly. Keep port 9090 on WireGuard/Tailscale/private VPC, or put agent TLS in front.
+- Terminal/console sessions use single-use, hashed, 60-second tickets consumed by a separate WebSocket gateway process. Idle/max timers and audit logging are enforced server-side.
+- Workload containers run without `--privileged`, with all capabilities dropped and only a safe subset added, `no-new-privileges`, CPU/memory cgroup limits, log rotation and no host bind mounts. The Docker socket is never mounted into workloads.
+- Secrets (agent tokens, Cloudflare tokens, env values, DB passwords, SSH keys, source tokens, webhook secrets) use Laravel encrypted casts and are hidden from serialization and logs.
+
+---
+
+## Feature highlights
+
+### Projects & deployment engine
+- Deployment methods: GitHub, GitLab, generic Git URL, ZIP upload, local folder (`cloudctl`), Dockerfile, Docker Compose, prebuilt image.
+- Full pipeline in `DeploymentService`: validate → fetch/extract source → detect framework → render runtime template → build isolated image on the agent → apply env/storage/limits/network → Traefik labels → start → health check → cut over → remove old container.
+- **Blue/green cutover:** the new container carries the same Traefik router labels; the old production container is only removed after the new one reports healthy. On failure the new container is removed, logs/error are preserved, the previous active deployment keeps serving and an alert is raised.
+- **Rollback** starts a new deployment from a previous successful image (kept on the node) with the same health-gated cutover.
+- Build logs are streamed into the deployment record during the job and displayed live in the UI/CLI.
+- Runtime templates are database rows (editable in Settings → Templates), seeded with Laravel, PHP, Node, Next.js, React, Python, Django, FastAPI, Flask, Go and Static. Placeholders allow version/port/build command customization. New custom templates can be added without backend changes.
+
+### Game servers
+- Templates in `game_templates` (seeded, editable, extensible): Minecraft Java family, Bedrock, SA-MP, FiveM, Terraria, custom.
+- Each server: start/stop/restart/kill, live console (xterm.js + WebSocket), stdin command endpoint and quick commands, file manager, optional SFTP sidecar (`atmoz/sftp:alpine`) with its own credentials and port, persistent volume, backups/restore, logs, player counts through RCON where supported (`rcon-cli list` for itzg images), variables, startup override, CPU/RAM/disk limits.
+- Images: `itzg/minecraft-server:java21`, `itzg/minecraft-bedrock-server:latest`, `ghcr.io/pterodactyl/games:samp`, `spritsail/fivem:latest`, `ryshe/terraria:latest`. SA-MP/FiveM runtime images need your server files/license key — the UI explains this.
+
+### Databases
+- PostgreSQL 17/16/15, MySQL 8.4/8.0, MariaDB 11.4/10.11, Redis 7.4/7.2.
+- Real provisioning job: run container → wait Docker health → create app user/database (`psql` or `mysql` via agent exec; Redis ACL/auth check) → store generated credentials encrypted.
+- Internal hostname on the private `cloud-panel` Docker network; no host port unless explicitly published. Linked projects automatically receive `DB_*` / `REDIS_*` variables on deploy (explicit project env wins).
+- Extra users with read-only/read-write/admin privileges, password reveal (audited), start/stop/restart, recreate-on-limit-change preserving the data volume, logs, health polling, scheduled/manual backups.
+
+### Domains, Traefik, Cloudflare, SSL
+- Manual DNS verification with TXT challenge + routing record check; internal development hosts (`*.localhost`, `*.test`, `*.internal`, configured suffix) are HTTP-only and never claim a public certificate.
+- Cloudflare integration uses **scoped API tokens only** (never Global API Keys): verify token, list zones, list/create/update/delete A/AAAA/CNAME/TXT records (incl. wildcards), automatic routing + TXT verification record for domains, optional proxying.
+- Traefik labels generated per domain: host/path rules, per-domain port, HTTP→HTTPS redirects, redirect-only domains, response header middleware, WebSocket-transparent routing, health checks, wildcard DNS-01 resolver (`cloudflare`).
+- Certificate status is read from Traefik's `acme.json` by the agent: only public certificate metadata is returned; the API parses issuer/expiry and only marks a certificate `active` after it actually exists. Alerts for pending, expiring and expired certificates.
+- Domain changes trigger a zero-downtime replacement container so labels are applied (plain image-based projects; Compose projects apply routing labels on redeploy).
+
+### Nodes & infrastructure
+- Agent heartbeat every poll cycle persists real CPU, memory, disk, network, load, container counts and node usage history. Offline/maintenance nodes are never selected for new deployments; maintenance blocks placement; stale heartbeats are detected.
+- Add/edit/remove nodes, roles (web/game/database/general), labels (`public_ip` drives DNS targets), locations, maintenance mode, live container listing, per-node detail page.
+- SSH key pairs (RSA-3072) generated on the API, private key encrypted, fingerprint + public key shown once.
+- Infrastructure provider records (Hetzner, DigitalOcean, Vultr, Linode, generic SSH) with encrypted credentials and JSON defaults.
+- Cloud-init and `infrastructure/cloud-init/install-agent.sh` bootstrap Ubuntu LTS VPS nodes.
+- Bundled Compose stack self-registers its local agent node on boot (`cloud:ensure-local-node`).
+
+### Backups
+- Targets: project persistent volume (`/data`), game server volume, database (pg_dump / mysqldump / Redis volume export), full panel configuration export (secrets excluded).
+- Stored on the `backups` filesystem disk: local host bind mount `./data/backups` or any S3-compatible bucket.
+- SHA-256 checksums, gzip/SQL/JSON verification, manual verify action, download, restore with checksum validation, retention pruning, per-resource schedules (`hourly`, `every_6_hours`, `daily`, `weekly`).
+
+### Monitoring, alerts, terminal & files
+- Overview, project/game/database stats, node metrics, historical charts (`15m`–`30d` bucketed server-side), container reconcile, application health/restart-loop checks, DB and game health refresh, alert dedupe/resolve/acknowledge, optional signed webhook notifications.
+- Secure xterm.js web terminal for project shells and game consoles via the WS gateway.
+- File manager with browsing, text editing, upload, ZIP upload/extract, download as ZIP, create folder, rename/move, chmod, delete; confined to the workload's named volume.
+
+### Security & account
+- Private admin-only login, no registration route, rate-limited login (5/min per email+IP), optional TOTP 2FA with QR code/recovery codes, HttpOnly encrypted session cookies + CSRF, session list/revoke, personal API tokens with abilities/expiry, password change revoking other sessions/tokens, CLI password reset (`php artisan cloud:user`).
+- SSRF guard for Git URLs and webhooks (private/loopback/reserved ranges rejected), archive ZIP-slip and symlink rejection, strict path normalization for files, argument-array process execution, commands executed only inside isolated containers.
+- Optional OAuth is intentionally **not enabled** (no second login path). No customer billing or tenant code exists anywhere in the repository.
+
+---
+
+## Quick start (Docker Compose on Ubuntu LTS)
+
+Prerequisites: Ubuntu 22.04/24.04 LTS, Docker Engine + Compose plugin, a domain A/AAAA record pointing to the VPS, ports 80/443 open, and a strong `.env`.
+
+```bash
+git clone <your-repo-url> cloud-panel && cd cloud-panel
+cp .env.example .env
+# Generate secrets
+docker run --rm php:8.4-cli-alpine php -r "echo 'base64:'.base64_encode(random_bytes(32)).PHP_EOL;"   # APP_KEY
+openssl rand -hex 32                                                                                  # AGENT_TOKEN
+# Edit .env: PANEL_DOMAIN, ACME_EMAIL, APP_KEY, AGENT_TOKEN, DB_PASSWORD, ADMIN_EMAIL/PASSWORD, PANEL_PUBLIC_IP, WS_PUBLIC_URL
+docker compose up -d --build
+docker compose ps
+docker compose logs -f api
+```
+
+Open `https://<PANEL_DOMAIN>` and sign in with `ADMIN_EMAIL` / `ADMIN_PASSWORD`. On boot the API runs migrations, seeds runtime/game templates, creates the admin if missing, and registers the bundled local agent as the `local-node` (roles: web, game, database, general) once it responds.
+
+Add a second VPS as a node: run `infrastructure/cloud-init/install-agent.sh` there and add the node under **Nodes** with the agent URL and token. Full guide: [docs/vps-preparation.md](docs/vps-preparation.md).
+
+### Remote nodes on separate VPS (summary)
+
+```bash
+# On the node VPS (after installing Docker + Compose)
+git clone <repo> /opt/cloud-panel-src
+sudo bash /opt/cloud-panel-src/infrastructure/cloud-init/install-agent.sh \
+  --panel-repo <repo-url> \
+  --agent-url http://<private-node-ip>:9090 \
+  --token "<same AGENT_TOKEN or per-node token>"
+```
+
+Then in the panel: **Nodes → Add node**, enter `http://<private-node-ip>:9090`, the token, choose roles/location/public IP. Keep 9090 private.
+
+---
+
+## Local development (without Compose)
+
+Tested on Windows with Docker Desktop, Node 24, PHP 8.5, Composer 2.10. The production target remains Linux/Ubuntu + Docker Compose.
+
+```bash
+# 1. Dependencies
+composer install --working-dir=apps/api
+pnpm install
+pnpm --filter @cloud-panel/agent build
+pnpm --filter cloudctl build
+
+# 2. API (uses SQLite by default in apps/api/.env)
+cd apps/api
+php artisan migrate:fresh --seed
+php artisan cloud:user admin@example.com --reset --password='YourStrong!Password1'
+php artisan serve --host=127.0.0.1 --port=8000
+# separate terminals:
+php artisan queue:work --sleep=1 --tries=1 --timeout=3600
+php artisan panel:ws-gateway --port=8081
+php artisan schedule:work
+
+# 3. Agent (Windows: Docker Desktop named pipe; Linux/macOS: /var/run/docker.sock)
+cd apps/agent
+$env:AGENT_TOKEN="local-dev-agent-token-0123456789abcdef"    # >= 24 chars
+$env:AGENT_STATE_DIR="$PWD/../../data/agent"
+$env:DOCKER_SOCKET="//./pipe/docker_engine"                  # omit on Linux/macOS
+$env:AGENT_HELPER_IMAGE="alpine:3.20"                       # or cloud-panel-agent:latest
+node dist/index.js
+
+# 4. Dashboard
+cd ../dashboard
+# API_INTERNAL_URL defaults to http://127.0.0.1:8000
+pnpm build && node node_modules/next/dist/bin/next start -p 3000
+# or: pnpm dev
+```
+
+Then log in at `http://localhost:3000`, add a node with URL `http://127.0.0.1:9090` and the same token, and deploy. Note: locally without `schedule:work`, run **Nodes → Poll agent** before deploying so the heartbeat is fresh.
+
+See [docs/development.md](docs/development.md) for more.
+
+---
+
+## Repository layout
+
+```
+cloud-panel/
+├── apps/
+│   ├── dashboard/          # Next.js 16 frontend
+│   ├── api/                # Laravel 12 API, WS gateway, jobs, commands
+│   ├── agent/              # Node.js Docker agent (+ vitest tests)
+│   └── cli/                # cloudctl
+├── packages/
+│   ├── types/              # shared API contracts
+│   └── shared/             # formatting + status helpers
+├── infrastructure/
+│   ├── docker/             # API/dashboard Dockerfiles, nginx, php.ini, entrypoint
+│   ├── traefik/            # static reference config + dynamic route example
+│   ├── cloud-init/         # Ubuntu cloud-init + install-agent.sh
+│   └── templates/          # systemd unit + nginx templates
+├── docker-compose.yml
+├── .env.example
+├── docs/
+└── README.md
+```
+
+## Documentation
+
+- [Installation](docs/installation.md)
+- [Architecture & data flow](docs/architecture.md)
+- [VPS preparation](docs/vps-preparation.md)
+- [Domains & Traefik routing](docs/domains.md)
+- [Cloudflare DNS](docs/cloudflare.md)
+- [SSL certificates](docs/ssl.md)
+- [Backups & restore](docs/backups.md)
+- [Game servers](docs/games.md)
+- [CLI (cloudctl)](docs/cli.md)
+- [Security model](docs/security.md)
+- [Troubleshooting](docs/troubleshooting.md)
+- [Development guide](docs/development.md)
+
+## Testing & verification
+
+```bash
+cd apps/api && php artisan test                # 24 feature/unit tests (auth, 2FA, tokens, projects, SSRF, Traefik labels, ZIP-slip, runtime detection)
+pnpm --filter @cloud-panel/agent test         # 9 agent tests (HMAC signing, replay window, HTTP auth, validation)
+pnpm --filter @cloud-panel/agent typecheck
+pnpm --filter cloudctl typecheck
+pnpm --filter dashboard exec tsc --noEmit
+pnpm --filter dashboard build
+```
+
+### Known practical limits (honest notes)
+
+- **Storage limits** are applied as labels and tracked/alerts, but Docker local named volumes have no portable hard quota. Enforce hard quotas with XFS project quotas or a CSI/storage driver if you need them. CPU and memory limits are hard cgroup limits.
+- **Compose deployments** are built and started with `docker compose`; they are not zero-downtime and cannot be rolled back to an image tag. Rollback is available for image-based deployments (all regular runtimes, Dockerfile and prebuilt images).
+- **Git providers** support public/HTTPS repositories with optional token auth; auto-deploy webhooks are implemented for GitHub push events.
+- **Infrastructure providers** are credential records/extension points; the panel does not call provider APIs to create billable VPS instances. Nodes are installed with the provided cloud-init/agent installer.
+- **OAuth login** is intentionally omitted; the private panel uses password + optional TOTP + optional VPN/access gateway.
+- **SA-MP / FiveM** templates provide working runtime images but require you to upload server files and (for FiveM) provide a Cfx.re license key.
+- For the optional SFTP sidecar, game servers publish the configured SFTP port on the node. Restrict it with the host firewall, or disable SFTP when unused.

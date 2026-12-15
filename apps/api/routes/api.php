@@ -1,0 +1,221 @@
+<?php
+
+use App\Http\Controllers\Api\AuthController;
+use App\Http\Controllers\Api\BackupController;
+use App\Http\Controllers\Api\CloudflareController;
+use App\Http\Controllers\Api\ContainerController;
+use App\Http\Controllers\Api\DatabaseController;
+use App\Http\Controllers\Api\DomainController;
+use App\Http\Controllers\Api\FileController;
+use App\Http\Controllers\Api\GameServerController;
+use App\Http\Controllers\Api\InfrastructureController;
+use App\Http\Controllers\Api\NodeController;
+use App\Http\Controllers\Api\OverviewController;
+use App\Http\Controllers\Api\ProjectController;
+use App\Http\Controllers\Api\SettingsController;
+use App\Http\Controllers\Api\TemplateController;
+use App\Http\Controllers\Api\TerminalController;
+use App\Http\Controllers\Api\WebhookController;
+use Illuminate\Support\Facades\Route;
+
+/*
+|--------------------------------------------------------------------------
+| Public endpoints (no session; secrets/signatures still required where relevant)
+|--------------------------------------------------------------------------
+*/
+Route::get('/health', fn () => response()->json(['data' => [
+    'status' => 'ok',
+    'service' => 'cloud-panel-api',
+    'version' => '1.0.0',
+    'time' => now()->toIso8601String(),
+]]));
+
+Route::post('/webhooks/github/{project}', [WebhookController::class, 'github'])->middleware('throttle:60,1');
+
+Route::prefix('auth')->group(function () {
+    Route::post('/login', [AuthController::class, 'login']);
+    Route::post('/two-factor-challenge', [AuthController::class, 'twoFactorChallenge']);
+});
+
+/*
+|--------------------------------------------------------------------------
+| Private panel API: admin-only, session (Sanctum SPA) or personal API token
+|--------------------------------------------------------------------------
+*/
+Route::middleware(['auth:sanctum', 'admin'])->group(function () {
+    // Auth & account
+    Route::get('/auth/me', [AuthController::class, 'me']);
+    Route::post('/auth/logout', [AuthController::class, 'logout']);
+    Route::post('/auth/password', [AuthController::class, 'changePassword']);
+    Route::post('/auth/two-factor/setup', [AuthController::class, 'setupTwoFactor']);
+    Route::post('/auth/two-factor/enable', [AuthController::class, 'enableTwoFactor']);
+    Route::post('/auth/two-factor/disable', [AuthController::class, 'disableTwoFactor']);
+    Route::get('/auth/sessions', [AuthController::class, 'sessions']);
+    Route::delete('/auth/sessions/{session}', [AuthController::class, 'destroySession']);
+    Route::get('/tokens', [AuthController::class, 'tokens']);
+    Route::post('/tokens', [AuthController::class, 'createToken']);
+    Route::delete('/tokens/{token}', [AuthController::class, 'destroyToken'])->whereNumber('token');
+
+    // Overview, monitoring, alerts, audit
+    Route::get('/overview', [OverviewController::class, 'overview']);
+    Route::get('/monitoring', [OverviewController::class, 'monitoring']);
+    Route::get('/alerts', [OverviewController::class, 'alerts']);
+    Route::post('/alerts/{alert}/acknowledge', [OverviewController::class, 'acknowledgeAlert']);
+    Route::post('/alerts/{alert}/resolve', [OverviewController::class, 'resolveAlert']);
+    Route::get('/activity', [OverviewController::class, 'activity']);
+
+    // Deployments (global)
+    Route::get('/deployments', [ProjectController::class, 'allDeployments']);
+
+    // Projects
+    Route::get('/projects', [ProjectController::class, 'index']);
+    Route::post('/projects', [ProjectController::class, 'store']);
+    Route::get('/projects/{project}', [ProjectController::class, 'show']);
+    Route::match(['put', 'patch'], '/projects/{project}', [ProjectController::class, 'update']);
+    Route::delete('/projects/{project}', [ProjectController::class, 'destroy']);
+    Route::post('/projects/{project}/deploy', [ProjectController::class, 'deploy']);
+    Route::post('/projects/{project}/redeploy', [ProjectController::class, 'deploy']);
+    Route::post('/projects/{project}/rebuild', [ProjectController::class, 'rebuild']);
+    Route::post('/projects/{project}/rollback', [ProjectController::class, 'rollback']);
+    Route::post('/projects/{project}/start', [ProjectController::class, 'start']);
+    Route::post('/projects/{project}/stop', [ProjectController::class, 'stop']);
+    Route::post('/projects/{project}/restart', [ProjectController::class, 'restart']);
+    Route::get('/projects/{project}/logs', [ProjectController::class, 'logs']);
+    Route::get('/projects/{project}/deployments', [ProjectController::class, 'deployments']);
+    Route::get('/projects/{project}/deployments/{deployment}', [ProjectController::class, 'deploymentShow']);
+    Route::post('/projects/{project}/source', [ProjectController::class, 'uploadSource']);
+    Route::get('/projects/{project}/environment', [ProjectController::class, 'environmentVariables']);
+    Route::post('/projects/{project}/environment', [ProjectController::class, 'storeEnvironmentVariable']);
+    Route::patch('/projects/{project}/environment/{variable}', [ProjectController::class, 'updateEnvironmentVariable']);
+    Route::delete('/projects/{project}/environment/{variable}', [ProjectController::class, 'destroyEnvironmentVariable']);
+
+    // Project file manager
+    Route::prefix('/projects/{project}/files')->group(function () {
+        Route::get('/', [FileController::class, 'projectIndex']);
+        Route::get('/content', [FileController::class, 'projectContent']);
+        Route::put('/content', [FileController::class, 'projectSave']);
+        Route::post('/upload', [FileController::class, 'projectUpload']);
+        Route::get('/download', [FileController::class, 'projectDownload']);
+        Route::post('/mkdir', [FileController::class, 'projectMkdir']);
+        Route::post('/delete', [FileController::class, 'projectDelete']);
+        Route::post('/move', [FileController::class, 'projectMove']);
+        Route::post('/chmod', [FileController::class, 'projectChmod']);
+        Route::post('/unzip', [FileController::class, 'projectUnzip']);
+        Route::post('/zip-upload', [FileController::class, 'projectZipUpload']);
+    });
+
+    // Runtime templates
+    Route::get('/runtime-templates', [TemplateController::class, 'runtimeIndex']);
+    Route::post('/runtime-templates', [TemplateController::class, 'runtimeStore']);
+    Route::get('/runtime-templates/{runtimeTemplate}', [TemplateController::class, 'runtimeShow']);
+    Route::patch('/runtime-templates/{runtimeTemplate}', [TemplateController::class, 'runtimeUpdate']);
+    Route::delete('/runtime-templates/{runtimeTemplate}', [TemplateController::class, 'runtimeDestroy']);
+
+    // Nodes
+    Route::get('/nodes', [NodeController::class, 'index']);
+    Route::post('/nodes', [NodeController::class, 'store']);
+    Route::get('/nodes/{node}', [NodeController::class, 'show']);
+    Route::match(['put', 'patch'], '/nodes/{node}', [NodeController::class, 'update']);
+    Route::delete('/nodes/{node}', [NodeController::class, 'destroy']);
+    Route::post('/nodes/{node}/heartbeat', [NodeController::class, 'heartbeat']);
+    Route::get('/nodes/{node}/containers', [NodeController::class, 'containers']);
+
+    // Infrastructure providers & SSH keys
+    Route::get('/infrastructure/providers', [InfrastructureController::class, 'providers']);
+    Route::post('/infrastructure/providers', [InfrastructureController::class, 'storeProvider']);
+    Route::patch('/infrastructure/providers/{provider}', [InfrastructureController::class, 'updateProvider']);
+    Route::delete('/infrastructure/providers/{provider}', [InfrastructureController::class, 'destroyProvider']);
+    Route::get('/infrastructure/ssh-keys', [InfrastructureController::class, 'sshKeys']);
+    Route::post('/infrastructure/ssh-keys', [InfrastructureController::class, 'storeSshKey']);
+    Route::delete('/infrastructure/ssh-keys/{sshKey}', [InfrastructureController::class, 'destroySshKey']);
+
+    // Domains
+    Route::get('/domains', [DomainController::class, 'index']);
+    Route::post('/domains', [DomainController::class, 'store']);
+    Route::get('/domains/{domain}', [DomainController::class, 'show']);
+    Route::match(['put', 'patch'], '/domains/{domain}', [DomainController::class, 'update']);
+    Route::delete('/domains/{domain}', [DomainController::class, 'destroy']);
+    Route::post('/domains/{domain}/verify', [DomainController::class, 'verify']);
+    Route::post('/domains/{domain}/ssl', [DomainController::class, 'ssl']);
+
+    // Cloudflare & DNS
+    Route::get('/cloudflare/accounts', [CloudflareController::class, 'index']);
+    Route::post('/cloudflare/accounts', [CloudflareController::class, 'store']);
+    Route::post('/cloudflare/accounts/{account}/verify', [CloudflareController::class, 'verify']);
+    Route::delete('/cloudflare/accounts/{account}', [CloudflareController::class, 'destroy']);
+    Route::get('/cloudflare/accounts/{account}/zones', [CloudflareController::class, 'zones']);
+    Route::get('/cloudflare/accounts/{account}/zones/{zone}/records', [CloudflareController::class, 'remoteRecords']);
+    Route::post('/cloudflare/accounts/{account}/records', [CloudflareController::class, 'storeRecord']);
+    Route::patch('/cloudflare/records/{record}', [CloudflareController::class, 'updateRecord']);
+    Route::delete('/cloudflare/records/{record}', [CloudflareController::class, 'destroyRecord']);
+
+    // Databases
+    Route::get('/databases', [DatabaseController::class, 'index']);
+    Route::post('/databases', [DatabaseController::class, 'store']);
+    Route::get('/databases/{database}', [DatabaseController::class, 'show']);
+    Route::patch('/databases/{database}', [DatabaseController::class, 'update']);
+    Route::delete('/databases/{database}', [DatabaseController::class, 'destroy']);
+    Route::get('/databases/{database}/logs', [DatabaseController::class, 'logs']);
+    Route::post('/databases/{database}/projects', [DatabaseController::class, 'attachProject']);
+    Route::delete('/databases/{database}/projects/{project}', [DatabaseController::class, 'detachProject']);
+    Route::post('/databases/{database}/credentials', [DatabaseController::class, 'storeCredential']);
+    Route::post('/databases/{database}/credentials/{credential}/reveal', [DatabaseController::class, 'revealCredential']);
+    Route::delete('/databases/{database}/credentials/{credential}', [DatabaseController::class, 'destroyCredential']);
+    Route::post('/databases/{database}/{action}', [DatabaseController::class, 'action'])->where('action', 'start|stop|restart');
+
+    // Game templates & servers
+    Route::get('/game-templates', [GameServerController::class, 'templates']);
+    Route::post('/game-templates', [TemplateController::class, 'gameStore']);
+    Route::patch('/game-templates/{gameTemplate}', [TemplateController::class, 'gameUpdate']);
+    Route::delete('/game-templates/{gameTemplate}', [TemplateController::class, 'gameDestroy']);
+    Route::get('/game-servers', [GameServerController::class, 'index']);
+    Route::post('/game-servers', [GameServerController::class, 'store']);
+    Route::get('/game-servers/{gameServer}', [GameServerController::class, 'show']);
+    Route::patch('/game-servers/{gameServer}', [GameServerController::class, 'update']);
+    Route::delete('/game-servers/{gameServer}', [GameServerController::class, 'destroy']);
+    Route::post('/game-servers/{gameServer}/reinstall', [GameServerController::class, 'reinstall']);
+    Route::post('/game-servers/{gameServer}/command', [GameServerController::class, 'command']);
+    Route::post('/game-servers/{gameServer}/sftp/reveal', [GameServerController::class, 'revealSftp']);
+    Route::get('/game-servers/{gameServer}/logs', [GameServerController::class, 'logs']);
+    Route::post('/game-servers/{gameServer}/{action}', [GameServerController::class, 'action'])->where('action', 'start|stop|restart|kill');
+
+    Route::prefix('/game-servers/{gameServer}/files')->group(function () {
+        Route::get('/', [FileController::class, 'gameIndex']);
+        Route::get('/content', [FileController::class, 'gameContent']);
+        Route::put('/content', [FileController::class, 'gameSave']);
+        Route::post('/upload', [FileController::class, 'gameUpload']);
+        Route::get('/download', [FileController::class, 'gameDownload']);
+        Route::post('/mkdir', [FileController::class, 'gameMkdir']);
+        Route::post('/delete', [FileController::class, 'gameDelete']);
+        Route::post('/move', [FileController::class, 'gameMove']);
+        Route::post('/chmod', [FileController::class, 'gameChmod']);
+        Route::post('/unzip', [FileController::class, 'gameUnzip']);
+        Route::post('/zip-upload', [FileController::class, 'gameZipUpload']);
+    });
+
+    // Containers
+    Route::get('/containers', [ContainerController::class, 'index']);
+    Route::get('/containers/{container}', [ContainerController::class, 'show']);
+    Route::post('/containers/{container}/action', [ContainerController::class, 'action']);
+    Route::get('/containers/{container}/logs', [ContainerController::class, 'logs']);
+    Route::get('/containers/{container}/stats', [ContainerController::class, 'stats']);
+    Route::delete('/containers/{container}', [ContainerController::class, 'destroy']);
+
+    // Backups
+    Route::get('/backups', [BackupController::class, 'index']);
+    Route::post('/backups', [BackupController::class, 'store']);
+    Route::get('/backups/{backup}', [BackupController::class, 'show']);
+    Route::post('/backups/{backup}/restore', [BackupController::class, 'restore']);
+    Route::get('/backups/{backup}/download', [BackupController::class, 'download']);
+    Route::post('/backups/{backup}/verify', [BackupController::class, 'verify']);
+    Route::delete('/backups/{backup}', [BackupController::class, 'destroy']);
+
+    // Terminal
+    Route::post('/terminal/tickets', [TerminalController::class, 'issue']);
+    Route::get('/terminal/sessions', [TerminalController::class, 'sessions']);
+
+    // Settings
+    Route::get('/settings', [SettingsController::class, 'show']);
+    Route::put('/settings', [SettingsController::class, 'update']);
+    Route::post('/settings/test-webhook', [SettingsController::class, 'testWebhook']);
+});

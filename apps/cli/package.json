@@ -1,0 +1,26 @@
+{
+  "name": "cloudctl",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Official CLI for Cloud Panel — deploy local folders and manage your personal cloud",
+  "type": "module",
+  "bin": {
+    "cloudctl": "dist/index.js"
+  },
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "dev": "tsx src/index.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "archiver": "^7.0.1"
+  },
+  "devDependencies": {
+    "@types/archiver": "^6.0.3",
+    "@types/node": "^24.0.0",
+    "tsx": "^4.20.3",
+    "typescript": "^5.8.3"
+  }
+}

@@ -1,0 +1,20 @@
+# Optional advanced Nginx/VHost mode reference. Traefik is the default and
+# generates per-container labels automatically; this file is only a starting
+# point if you route legacy manually-managed sites through Traefik's file provider.
+http:
+  routers:
+    legacy-example:
+      rule: "Host(`legacy.example.com`)"
+      entryPoints: [websecure]
+      service: legacy-example
+      tls:
+        certResolver: letsencrypt
+  services:
+    legacy-example:
+      loadBalancer:
+        servers:
+          - url: "http://legacy-nginx:8080"
+        healthCheck:
+          path: "/"
+          interval: "15s"
+          timeout: "3s"

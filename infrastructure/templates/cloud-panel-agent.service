@@ -1,0 +1,29 @@
+[Unit]
+Description=Cloud Panel Node Agent
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Restart=always
+RestartSec=5
+ExecStartPre=-/usr/bin/docker rm -f cloud-panel-agent
+ExecStart=/usr/bin/docker run --rm --name cloud-panel-agent \
+  --network cloud-panel \
+  -p 9090:9090 \
+  -e AGENT_PORT=9090 \
+  -e AGENT_NODE_NAME=%H \
+  -e AGENT_TOKEN=replace-with-your-agent-token \
+  -e AGENT_PUBLIC_HOST=10.0.0.5 \
+  -e AGENT_STATE_DIR=/var/lib/cloud-panel/agent \
+  -e AGENT_HELPER_IMAGE=cloud-panel-agent:latest \
+  -e AGENT_TRAEFIK_CONTAINER=cp-traefik \
+  -e AGENT_HOST_ROOT=/host \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /:/host:ro,rslave \
+  -v /var/lib/cloud-panel/agent:/var/lib/cloud-panel/agent \
+  cloud-panel-agent:latest
+ExecStop=/usr/bin/docker stop -t 10 cloud-panel-agent
+
+[Install]
+WantedBy=multi-user.target
