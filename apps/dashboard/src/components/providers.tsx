@@ -10,14 +10,14 @@ import { TooltipProvider } from '@/components/ui/overlays';
 type Theme = 'dark' | 'light';
 
 type ThemeContextValue = { theme: Theme; setTheme: (theme: Theme) => void; toggleTheme: () => void };
-const ThemeContext = React.createContext<ThemeContextValue>({ theme: 'dark', setTheme: () => {}, toggleTheme: () => {} });
+const ThemeContext = React.createContext<ThemeContextValue>({ theme: 'light', setTheme: () => {}, toggleTheme: () => {} });
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [theme, setThemeState] = React.useState<Theme>('dark');
+  const [theme, setThemeState] = React.useState<Theme>('light');
 
   React.useEffect(() => {
-    const stored = (localStorage.getItem('cloud-panel-theme') as Theme | null) || 'dark';
-    setThemeState(stored === 'light' ? 'light' : 'dark');
+    const stored = (localStorage.getItem('cloud-panel-theme') as Theme | null) || 'light';
+    setThemeState(stored === 'dark' ? 'dark' : 'light');
   }, []);
 
   React.useEffect(() => {

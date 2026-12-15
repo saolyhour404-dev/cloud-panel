@@ -4,52 +4,52 @@
 @custom-variant dark (&:is(.dark *));
 
 :root {
-  --background: #f5f6fa;
-  --foreground: #11131a;
+  --background: #f6f7f9;
+  --foreground: #0f172a;
   --card: #ffffff;
-  --card-foreground: #11131a;
+  --card-foreground: #0f172a;
   --surface: #ffffff;
-  --surface-2: #f0f2f7;
-  --muted: #eef0f5;
-  --muted-foreground: #667085;
-  --border: #e2e5ee;
-  --border-strong: #cfd4e2;
-  --primary: #6d4aff;
-  --primary-hover: #5b38f0;
+  --surface-2: #f8fafc;
+  --muted: #f1f5f9;
+  --muted-foreground: #64748b;
+  --border: #e5e9f0;
+  --border-strong: #cbd5e1;
+  --primary: #4f46e5;
+  --primary-hover: #4338ca;
   --primary-foreground: #ffffff;
-  --accent: #0ea5e9;
+  --accent: #0284c7;
   --success: #16a34a;
   --warning: #d97706;
   --danger: #dc2626;
-  --ring: #7c5cff;
+  --ring: #6366f1;
   --sidebar: #ffffff;
-  --sidebar-foreground: #3b4152;
-  --shadow-color: 220 40% 20%;
-  --radius: 0.85rem;
+  --sidebar-foreground: #475569;
+  --shadow-color: 215 30% 35%;
+  --radius: 0.8rem;
 }
 
 .dark {
-  --background: #07080c;
-  --foreground: #f2f4f8;
-  --card: #0f1118;
-  --card-foreground: #f2f4f8;
-  --surface: #0e1017;
-  --surface-2: #151823;
-  --muted: #181b26;
-  --muted-foreground: #8b92a7;
-  --border: #1c2030;
-  --border-strong: #2a3044;
-  --primary: #7c5cff;
-  --primary-hover: #8f73ff;
+  --background: #0b0e14;
+  --foreground: #f1f5f9;
+  --card: #11151d;
+  --card-foreground: #f1f5f9;
+  --surface: #11151d;
+  --surface-2: #161b24;
+  --muted: #1a202b;
+  --muted-foreground: #8b96a9;
+  --border: #1f2633;
+  --border-strong: #2d3748;
+  --primary: #6366f1;
+  --primary-hover: #7c7ff6;
   --primary-foreground: #ffffff;
-  --accent: #22d3ee;
+  --accent: #38bdf8;
   --success: #34d399;
   --warning: #fbbf24;
   --danger: #f87171;
-  --ring: #7c5cff;
-  --sidebar: #0a0c12;
-  --sidebar-foreground: #a8afc3;
-  --shadow-color: 230 60% 2%;
+  --ring: #818cf8;
+  --sidebar: #0e1219;
+  --sidebar-foreground: #94a3b8;
+  --shadow-color: 220 40% 2%;
 }
 
 @theme inline {
@@ -76,8 +76,8 @@
   --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
   --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 0.25rem);
-  --radius-2xl: calc(var(--radius) + 0.55rem);
+  --radius-xl: calc(var(--radius) + 0.2rem);
+  --radius-2xl: calc(var(--radius) + 0.4rem);
 }
 
 * {
@@ -101,10 +101,10 @@ body {
 }
 
 ::selection {
-  background: color-mix(in srgb, var(--primary) 35%, transparent);
+  background: color-mix(in srgb, var(--primary) 20%, transparent);
 }
 
-/* Scrollbars */
+/* Slim, unobtrusive scrollbars */
 * {
   scrollbar-width: thin;
   scrollbar-color: var(--border-strong) transparent;
@@ -121,52 +121,52 @@ body {
   background: transparent;
 }
 
-/* Utilities */
 @layer utilities {
+  /* Very subtle grid used only on auth / empty state accents. */
   .bg-grid {
     background-image:
-      linear-gradient(to right, color-mix(in srgb, var(--border) 65%, transparent) 1px, transparent 1px),
-      linear-gradient(to bottom, color-mix(in srgb, var(--border) 65%, transparent) 1px, transparent 1px);
-    background-size: 36px 36px;
+      linear-gradient(to right, color-mix(in srgb, var(--border) 50%, transparent) 1px, transparent 1px),
+      linear-gradient(to bottom, color-mix(in srgb, var(--border) 50%, transparent) 1px, transparent 1px);
+    background-size: 42px 42px;
   }
   .bg-dots {
-    background-image: radial-gradient(color-mix(in srgb, var(--border-strong) 70%, transparent) 1px, transparent 1px);
+    background-image: radial-gradient(color-mix(in srgb, var(--border-strong) 55%, transparent) 1px, transparent 1px);
     background-size: 22px 22px;
   }
   .text-gradient {
-    background: linear-gradient(120deg, #a78bfa 0%, #7c5cff 35%, #22d3ee 100%);
+    background: linear-gradient(120deg, var(--primary) 0%, color-mix(in srgb, var(--primary) 65%, var(--accent)) 100%);
     -webkit-background-clip: text;
     background-clip: text;
     color: transparent;
   }
   .glass {
-    background: color-mix(in srgb, var(--card) 78%, transparent);
-    backdrop-filter: blur(18px) saturate(140%);
+    background: color-mix(in srgb, var(--card) 86%, transparent);
+    backdrop-filter: blur(14px) saturate(130%);
   }
   .card-hover {
-    transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease, background 180ms ease;
+    transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease, box-shadow 180ms ease, background-color 180ms ease;
   }
   .card-hover:hover {
-    transform: translateY(-2px);
-    border-color: color-mix(in srgb, var(--primary) 38%, var(--border));
-    box-shadow: 0 18px 45px -22px color-mix(in srgb, var(--primary) 45%, transparent);
+    transform: translateY(-1px);
+    border-color: color-mix(in srgb, var(--primary) 24%, var(--border));
+    box-shadow: 0 10px 28px -18px color-mix(in srgb, var(--shadow-color) 28%, transparent);
   }
   .ring-glow {
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary) 50%, transparent), 0 0 40px -8px color-mix(in srgb, var(--primary) 55%, transparent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 16%, transparent);
   }
   .animate-fade-up {
-    animation: fade-up 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation: fade-up 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
   }
   .animate-fade-in {
-    animation: fade-in 0.3s ease both;
+    animation: fade-in 0.22s ease both;
   }
   .animate-pulse-slow {
     animation: pulse-slow 3s ease-in-out infinite;
   }
   .animate-shimmer {
-    background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--foreground) 7%, transparent), transparent);
+    background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--foreground) 5%, transparent), transparent);
     background-size: 200% 100%;
-    animation: shimmer 1.6s linear infinite;
+    animation: shimmer 1.8s linear infinite;
   }
   .scrollbar-none {
     scrollbar-width: none;
@@ -179,7 +179,7 @@ body {
 @keyframes fade-up {
   from {
     opacity: 0;
-    transform: translateY(10px);
+    transform: translateY(6px);
   }
   to {
     opacity: 1;
@@ -200,7 +200,7 @@ body {
     opacity: 1;
   }
   50% {
-    opacity: 0.55;
+    opacity: 0.6;
   }
 }
 @keyframes shimmer {
@@ -212,7 +212,17 @@ body {
   }
 }
 
-/* xterm tweaks */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* xterm surfaces */
 .xterm {
   padding: 14px 16px;
   height: 100%;
@@ -224,7 +234,6 @@ body {
   width: 100% !important;
 }
 
-/* Recharts tooltip */
 .recharts-default-tooltip {
-  border-radius: 12px !important;
+  border-radius: 10px !important;
 }

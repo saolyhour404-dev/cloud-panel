@@ -210,6 +210,12 @@ class RuntimeService
         $buildSteps = $this->buildSteps($runtime, $template, $config, $pm, $detected);
         $outputDir = $this->sanitizeRelativeDirectory((string) ($config['output_directory'] ?? $template->config['output_directory'] ?? 'dist'));
 
+        $extraInstall = match ($runtime) {
+            'django', 'flask' => 'RUN pip install --no-cache-dir gunicorn',
+            'fastapi' => 'RUN pip install --no-cache-dir "uvicorn[standard]"',
+            default => '',
+        };
+
         $replacements = [
             '{{PHP_VERSION}}' => $version,
             '{{NODE_VERSION}}' => $version,
@@ -218,6 +224,7 @@ class RuntimeService
             '{{PORT}}' => (string) $port,
             '{{BUILD_COMMAND}}' => $buildSteps ?? 'true',
             '{{BUILD_STEPS}}' => $buildSteps ? 'RUN '.$buildSteps : '',
+            '{{EXTRA_INSTALL}}' => $extraInstall,
             '{{OUTPUT_DIR}}' => $outputDir,
         ];
         $dockerfile = strtr($template->dockerfile, $replacements);

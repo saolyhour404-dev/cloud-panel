@@ -63,7 +63,7 @@ export default function NewGameServerPage() {
             {templates.map((template) => (
               <button key={template.id} type="button" onClick={() => choose(template)} className="card-hover group rounded-2xl border border-border bg-card p-5 text-left">
                 <div className="flex items-start justify-between gap-3">
-                  <span className="flex size-11 items-center justify-center rounded-xl border border-primary/20 bg-gradient-to-br from-primary/20 to-accent/5 text-primary"><Gamepad2 className="size-5" /></span>
+                  <span className="flex size-11 items-center justify-center rounded-xl border border-primary/15 bg-primary/[0.06] text-primary"><Gamepad2 className="size-5" /></span>
                   <Badge variant={template.is_builtin ? 'secondary' : 'purple'}>{template.is_builtin ? template.game.replace('-', ' ') : 'Custom template'}</Badge>
                 </div>
                 <h3 className="mt-3 text-[15px] font-semibold group-hover:text-primary">{template.name}</h3>
@@ -119,7 +119,7 @@ export default function NewGameServerPage() {
 
           <div className="space-y-4 xl:sticky xl:top-24 xl:self-start">
             <Card className="overflow-hidden">
-              <div className="relative border-b border-border bg-gradient-to-br from-primary/15 via-transparent to-accent/10 p-5"><div className="pointer-events-none absolute inset-0 bg-grid opacity-25" /><div className="relative flex items-center gap-3"><span className="flex size-11 items-center justify-center rounded-xl border border-primary/25 bg-primary/10 text-primary"><Gamepad2 className="size-5" /></span><div className="min-w-0"><p className="truncate text-sm font-semibold">{form.name || selected.name}</p><p className="truncate text-xs text-muted-foreground">{selected.name} · {selected.game}</p></div></div></div>
+              <div className="relative border-b border-border bg-surface-2/50 p-5"><div className="relative flex items-center gap-3"><span className="flex size-11 items-center justify-center rounded-xl border border-primary/25 bg-primary/10 text-primary"><Gamepad2 className="size-5" /></span><div className="min-w-0"><p className="truncate text-sm font-semibold">{form.name || selected.name}</p><p className="truncate text-xs text-muted-foreground">{selected.name} · {selected.game}</p></div></div></div>
               <CardContent className="space-y-3 p-5 pt-5 text-[13px]">
                 <div className="flex justify-between gap-3"><span className="text-muted-foreground">Node</span><span className="text-right font-medium">{nodes.find((n) => n.id === form.node_id)?.name || 'Not selected'}</span></div>
                 <div className="flex justify-between gap-3"><span className="text-muted-foreground">Players connect</span><span className="text-right font-mono">{form.host_port || form.port || selected.default_port}:{form.port || selected.default_port} / {selected.protocol}</span></div>

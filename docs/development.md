@@ -127,6 +127,19 @@ PHP 8.5 emits deprecation notices for `PDO::MYSQL_ATTR_SSL_CA` from the framewor
 
 Optional browser smoke test (requires Playwright + Chrome + running API/dashboard with seeded data): `node scripts/ui-smoke.cjs` logs in and screenshots every page into `data/screens/`.
 
+Real runtime/version matrix test (requires the running local stack, an online local agent, and a personal API token):
+
+```bash
+# default versions + static (11 real Docker builds/deploys/health checks)
+CP_TOKEN=<personal-api-token> RT_GROUPS=core node scripts/runtime-matrix.mjs
+# every selectable version of Node, Next, React, PHP, Laravel, Python and Go
+CP_TOKEN=<personal-api-token> RT_GROUPS=all node scripts/runtime-matrix.mjs
+# or a subset
+CP_TOKEN=<personal-api-token> RT_GROUPS=python,go node scripts/runtime-matrix.mjs
+```
+
+Each case creates a throwaway ZIP project through the API, triggers a real deployment, waits for Docker health verification, stores logs under `data/runtime-matrix-logs/`, then removes the project, container and volume. Results are written to `data/runtime-matrix-results.json`.
+
 ## Adding a runtime template
 
 1. Settings → Templates → Runtime templates → **New runtime template** (or insert into `runtime_templates`).

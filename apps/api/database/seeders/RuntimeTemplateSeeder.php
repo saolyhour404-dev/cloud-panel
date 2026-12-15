@@ -7,6 +7,21 @@ use Illuminate\Database\Seeder;
 
 class RuntimeTemplateSeeder extends Seeder
 {
+    /** @var list<string> */
+    public const PHP_VERSIONS = ['8.6', '8.5', '8.4', '8.3', '8.2', '8.1'];
+
+    /** @var list<string> */
+    public const PHP_FRAMEWORK_VERSIONS = ['8.6', '8.5', '8.4', '8.3', '8.2'];
+
+    /** @var list<string> */
+    public const NODE_VERSIONS = ['26', '24', '22', '20', '18'];
+
+    /** @var list<string> */
+    public const PYTHON_VERSIONS = ['3.15', '3.14', '3.13', '3.12', '3.11', '3.10'];
+
+    /** @var list<string> */
+    public const GO_VERSIONS = ['1.27', '1.26', '1.25', '1.24', '1.23', '1.22'];
+
     public static function phpDockerfile(): string
     {
         return <<<'DOCKER'
@@ -14,13 +29,21 @@ ARG PHP_VERSION={{PHP_VERSION}}
 FROM composer:2 AS vendor
 WORKDIR /app
 COPY . .
-RUN if [ -f composer.json ]; then composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader --no-scripts; fi
+RUN if [ -f composer.json ]; then \
+      if [ -f composer.lock ]; then \
+        composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader --no-scripts --ignore-platform-reqs; \
+      else \
+        composer update --no-dev --no-interaction --prefer-dist --optimize-autoloader --no-scripts --ignore-platform-reqs; \
+      fi; \
+    fi
 
 FROM php:{{PHP_VERSION}}-fpm-alpine
 RUN apk add --no-cache nginx icu-libs libpng libjpeg-turbo libzip libpq postgresql-libs oniguruma curl \
     && apk add --no-cache --virtual .build-deps $PHPIZE_DEPS icu-dev libpng-dev libjpeg-turbo-dev libzip-dev postgresql-dev oniguruma-dev \
     && docker-php-ext-configure gd --with-jpeg \
-    && docker-php-ext-install -j$(nproc) pdo_mysql pdo_pgsql bcmath gd zip intl opcache pcntl \
+    && docker-php-ext-install -j1 pdo_mysql pdo_pgsql bcmath gd zip intl pcntl \
+    && (php -m | grep -qi '^mbstring$' || docker-php-ext-install -j1 mbstring) \
+    && (php -m | grep -qi 'opcache' || docker-php-ext-install -j1 opcache) \
     && apk del .build-deps
 WORKDIR /var/www/html
 COPY --from=vendor /app /var/www/html
@@ -43,7 +66,7 @@ FROM node:{{NODE_VERSION}}-alpine AS build
 WORKDIR /app
 RUN apk add --no-cache libc6-compat
 COPY package*.json pnpm-lock.yaml* yarn.lock* .npmrc* ./
-RUN if [ -f pnpm-lock.yaml ]; then corepack enable && pnpm install --frozen-lockfile; elif [ -f yarn.lock ]; then corepack enable && yarn install --frozen-lockfile; elif [ -f package-lock.json ]; then npm ci; else npm install; fi
+RUN if [ -f pnpm-lock.yaml ]; then npm install -g pnpm && pnpm install --frozen-lockfile; elif [ -f yarn.lock ]; then npm install -g yarn && yarn install --frozen-lockfile; elif [ -f package-lock.json ]; then npm ci; else npm install; fi
 COPY . .
 {{BUILD_STEPS}}
 
@@ -65,7 +88,7 @@ FROM node:{{NODE_VERSION}}-alpine AS build
 WORKDIR /app
 RUN apk add --no-cache libc6-compat
 COPY package*.json pnpm-lock.yaml* yarn.lock* .npmrc* ./
-RUN if [ -f pnpm-lock.yaml ]; then corepack enable && pnpm install --frozen-lockfile; elif [ -f yarn.lock ]; then corepack enable && yarn install --frozen-lockfile; elif [ -f package-lock.json ]; then npm ci; else npm install; fi
+RUN if [ -f pnpm-lock.yaml ]; then npm install -g pnpm && pnpm install --frozen-lockfile; elif [ -f yarn.lock ]; then npm install -g yarn && yarn install --frozen-lockfile; elif [ -f package-lock.json ]; then npm ci; else npm install; fi
 COPY . .
 RUN {{BUILD_COMMAND}}
 
@@ -98,6 +121,7 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential libpq-dev curl && rm -rf /var/lib/apt/lists/*
 COPY . .
 RUN if [ -f requirements.txt ]; then pip install -r requirements.txt; elif [ -f pyproject.toml ]; then pip install .; fi
+{{EXTRA_INSTALL}}
 {{BUILD_STEPS}}
 EXPOSE {{PORT}}
 CMD ["python","app.py"]
@@ -130,82 +154,82 @@ DOCKER;
         $templates = [
             [
                 'slug' => 'laravel', 'name' => 'Laravel', 'category' => 'application', 'icon' => 'Laravel',
-                'description' => 'Laravel with PHP-FPM, Nginx, Composer, optional queue worker, scheduler and migrations.',
+                'description' => 'Laravel with PHP-FPM, Nginx, Composer, optional queue worker, scheduler and migrations. Supports PHP 8.2 through 8.6 (Laravel 12 requires PHP 8.2+).',
                 'dockerfile' => self::phpDockerfile(), 'build_command' => null, 'start_command' => null,
-                'default_port' => 8080, 'health_path' => '/up', 'default_version' => '8.4',
-                'version_options' => ['8.4', '8.3', '8.2'],
+                'default_port' => 8080, 'health_path' => '/up', 'default_version' => '8.5',
+                'version_options' => self::PHP_FRAMEWORK_VERSIONS,
                 'config' => ['default_install' => 'composer install --no-dev --optimize-autoloader', 'supports_queue' => true, 'supports_scheduler' => true, 'supports_migrations' => true],
             ],
             [
                 'slug' => 'php', 'name' => 'PHP', 'category' => 'application', 'icon' => 'Php',
-                'description' => 'Plain PHP 8.x with Composer, Nginx and PHP-FPM. Public directory is served when present.',
+                'description' => 'Plain PHP 8.x with Composer, Nginx and PHP-FPM. Supports PHP 8.1 through 8.6. Public directory is served when present.',
                 'dockerfile' => self::phpDockerfile(), 'build_command' => null, 'start_command' => null,
-                'default_port' => 8080, 'health_path' => '/', 'default_version' => '8.4',
-                'version_options' => ['8.4', '8.3', '8.2'],
+                'default_port' => 8080, 'health_path' => '/', 'default_version' => '8.5',
+                'version_options' => self::PHP_VERSIONS,
                 'config' => ['public_directory' => 'public'],
             ],
             [
                 'slug' => 'node', 'name' => 'Node.js', 'category' => 'application', 'icon' => 'Node',
-                'description' => 'Node.js with automatic npm, pnpm or yarn detection, build step and configurable start command.',
+                'description' => 'Node.js with automatic npm, pnpm or yarn detection, build step and configurable start command. Supports Node.js 18, 20, 22, 24 and 26.',
                 'dockerfile' => self::nodeDockerfile(), 'build_command' => null, 'start_command' => 'npm run start',
-                'default_port' => 3000, 'health_path' => '/', 'default_version' => '22',
-                'version_options' => ['22', '20', '18'],
+                'default_port' => 3000, 'health_path' => '/', 'default_version' => '24',
+                'version_options' => self::NODE_VERSIONS,
                 'config' => ['package_managers' => ['npm', 'pnpm', 'yarn']],
             ],
             [
                 'slug' => 'next', 'name' => 'Next.js', 'category' => 'application', 'icon' => 'Next',
-                'description' => 'Next.js production build with SSR support. For static export deploy the out/ directory with the React/static runtime.',
+                'description' => 'Next.js production build with SSR support. Pick the Node.js version (18, 20, 22, 24, 26) that matches your Next.js release (Next 16 needs Node 20.9+). For static export deploy the out/ directory with the Static website runtime.',
                 'dockerfile' => self::nodeDockerfile(), 'build_command' => 'build', 'start_command' => 'start',
-                'default_port' => 3000, 'health_path' => '/', 'default_version' => '22',
-                'version_options' => ['22', '20'],
+                'default_port' => 3000, 'health_path' => '/', 'default_version' => '24',
+                'version_options' => self::NODE_VERSIONS,
                 'config' => ['ssr' => true, 'static_export_hint' => 'Use runtime react with build output out/ for next export'],
             ],
             [
                 'slug' => 'react', 'name' => 'React / Vite', 'category' => 'application', 'icon' => 'React',
-                'description' => 'Vite or Create React App production build served by Nginx with SPA fallback.',
+                'description' => 'Vite or Create React App production build served by Nginx with SPA fallback. Supports Node.js 18, 20, 22, 24 and 26.',
                 'dockerfile' => self::frontendDockerfile(), 'build_command' => 'npm run build', 'start_command' => null,
-                'default_port' => 8080, 'health_path' => '/', 'default_version' => '22',
-                'version_options' => ['22', '20'],
+                'default_port' => 8080, 'health_path' => '/', 'default_version' => '24',
+                'version_options' => self::NODE_VERSIONS,
                 'config' => ['output_directory' => 'dist', 'spa_fallback' => true],
             ],
             [
                 'slug' => 'python', 'name' => 'Python', 'category' => 'application', 'icon' => 'Python',
-                'description' => 'Python 3.x with pip, requirements.txt and pyproject.toml support. Customise the start command for your app.',
+                'description' => 'Python 3.x with pip, requirements.txt and pyproject.toml support. Supports Python 3.10 through 3.15. Customise the start command for your app.',
                 'dockerfile' => self::pythonDockerfile(), 'build_command' => null, 'start_command' => 'python app.py',
                 'default_port' => 8000, 'health_path' => '/', 'default_version' => '3.13',
-                'version_options' => ['3.13', '3.12', '3.11'],
+                'version_options' => self::PYTHON_VERSIONS,
                 'config' => ['install' => 'pip install -r requirements.txt (or pyproject.toml)'],
             ],
             [
                 'slug' => 'django', 'name' => 'Django', 'category' => 'application', 'icon' => 'Django',
-                'description' => 'Django on Gunicorn. Override the start command if your project module is not named config.',
+                'description' => 'Django on Gunicorn (installed automatically). Supports Python 3.10 through 3.15. Override the start command if your project module is not named config.',
                 'dockerfile' => self::pythonDockerfile(), 'build_command' => 'python manage.py collectstatic --noinput || true', 'start_command' => 'gunicorn config.wsgi:application --bind 0.0.0.0:{{PORT}} --workers 2 --timeout 120',
                 'default_port' => 8000, 'health_path' => '/', 'default_version' => '3.13',
-                'version_options' => ['3.13', '3.12', '3.11'],
+                'version_options' => self::PYTHON_VERSIONS,
                 'config' => ['install' => 'pip install -r requirements.txt', 'requires' => ['gunicorn']],
             ],
             [
                 'slug' => 'fastapi', 'name' => 'FastAPI', 'category' => 'application', 'icon' => 'Fastapi',
-                'description' => 'FastAPI served by Uvicorn. The default entrypoint is main:app.',
+                'description' => 'FastAPI served by Uvicorn (installed automatically). Supports Python 3.10 through 3.15. The default entrypoint is main:app.',
                 'dockerfile' => self::pythonDockerfile(), 'build_command' => null, 'start_command' => 'uvicorn main:app --host 0.0.0.0 --port {{PORT}}',
                 'default_port' => 8000, 'health_path' => '/docs', 'default_version' => '3.13',
-                'version_options' => ['3.13', '3.12', '3.11'],
+                'version_options' => self::PYTHON_VERSIONS,
                 'config' => ['install' => 'pip install -r requirements.txt'],
             ],
             [
                 'slug' => 'flask', 'name' => 'Flask', 'category' => 'application', 'icon' => 'Flask',
-                'description' => 'Flask served by Gunicorn. The default entrypoint is app:app.',
+                'description' => 'Flask served by Gunicorn (installed automatically). Supports Python 3.10 through 3.15. The default entrypoint is app:app.',
                 'dockerfile' => self::pythonDockerfile(), 'build_command' => null, 'start_command' => 'gunicorn app:app --bind 0.0.0.0:{{PORT}} --workers 2',
                 'default_port' => 8000, 'health_path' => '/', 'default_version' => '3.13',
-                'version_options' => ['3.13', '3.12', '3.11'],
+                'version_options' => self::PYTHON_VERSIONS,
                 'config' => ['install' => 'pip install -r requirements.txt'],
             ],
             [
                 'slug' => 'go', 'name' => 'Go', 'category' => 'application', 'icon' => 'Go',
-                'description' => 'Static Go binary built with the Go toolchain and copied into a minimal Alpine image.',
+                'description' => 'Static Go binary built with the Go toolchain and copied into a minimal Alpine image. Supports Go 1.22 through 1.27.',
                 'dockerfile' => self::goDockerfile(), 'build_command' => null, 'start_command' => null,
-                'default_port' => 8080, 'health_path' => '/', 'default_version' => '1.24',
-                'version_options' => ['1.24', '1.23', '1.22'],
+                'default_port' => 8080, 'health_path' => '/', 'default_version' => '1.27',
+                'version_options' => self::GO_VERSIONS,
                 'config' => ['build_command' => 'CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/app .'],
             ],
             [

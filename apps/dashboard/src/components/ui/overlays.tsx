@@ -21,11 +21,11 @@ export const DialogContent = React.forwardRef<
   const widths = { sm: 'max-w-md', md: 'max-w-xl', lg: 'max-w-3xl', xl: 'max-w-5xl', full: 'max-w-[min(96vw,1400px)]' };
   return (
     <DialogPrimitive.Portal>
-      <DialogPrimitive.Overlay className="fixed inset-0 z-[90] bg-black/65 backdrop-blur-sm data-[state=open]:animate-fade-in" />
+      <DialogPrimitive.Overlay className="fixed inset-0 z-[90] bg-slate-950/35 backdrop-blur-[2px] data-[state=open]:animate-fade-in dark:bg-black/65" />
       <DialogPrimitive.Content
         ref={ref}
         className={cn(
-          'fixed left-1/2 top-1/2 z-[100] flex max-h-[92vh] w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-border-strong bg-card text-card-foreground shadow-[0_40px_120px_-20px_rgba(0,0,0,0.75)] duration-200 data-[state=open]:animate-fade-up',
+          'fixed left-1/2 top-1/2 z-[100] flex max-h-[92vh] w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-border bg-card text-card-foreground shadow-[0_24px_60px_-16px_rgba(15,23,42,0.22),0_8px_20px_-10px_rgba(15,23,42,0.12)] duration-200 data-[state=open]:animate-fade-up dark:border-border-strong dark:shadow-[0_30px_80px_-20px_rgba(0,0,0,0.7)]',
           widths[size],
           className,
         )}
@@ -74,7 +74,7 @@ export const DropdownMenuContent = React.forwardRef<HTMLDivElement, React.Compon
       <DropdownMenuPrimitive.Content
         ref={ref}
         sideOffset={sideOffset}
-        className={cn('z-[110] min-w-[190px] overflow-hidden rounded-xl border border-border-strong bg-card p-1.5 text-card-foreground shadow-2xl data-[state=open]:animate-fade-in', className)}
+        className={cn('z-[110] min-w-[190px] overflow-hidden rounded-xl border border-border bg-card p-1.5 text-card-foreground shadow-[0_12px_32px_-12px_rgba(15,23,42,0.22)] data-[state=open]:animate-fade-in dark:border-border-strong dark:shadow-2xl', className)}
         {...props}
       />
     </DropdownMenuPrimitive.Portal>
@@ -109,14 +109,14 @@ export function DropdownMenuSeparator({ className }: { className?: string }) {
 export const Tabs = TabsPrimitive.Root;
 
 export const TabsList = React.forwardRef<HTMLDivElement, React.ComponentPropsWithoutRef<typeof TabsPrimitive.List>>(({ className, ...props }, ref) => (
-  <TabsPrimitive.List ref={ref} className={cn('inline-flex h-10 max-w-full items-center gap-1 overflow-x-auto rounded-xl border border-border bg-surface p-1 text-muted-foreground scrollbar-none', className)} {...props} />
+  <TabsPrimitive.List ref={ref} className={cn('inline-flex h-10 max-w-full items-center gap-0.5 overflow-x-auto rounded-xl border border-border bg-muted/60 p-1 text-muted-foreground scrollbar-none', className)} {...props} />
 ));
 TabsList.displayName = 'TabsList';
 
 export const TabsTrigger = React.forwardRef<HTMLButtonElement, React.ComponentPropsWithoutRef<typeof TabsPrimitive.Trigger>>(({ className, ...props }, ref) => (
   <TabsPrimitive.Trigger
     ref={ref}
-    className={cn('inline-flex h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-[13px] font-medium transition-all focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-sm [&_svg]:size-3.5', className)}
+    className={cn('inline-flex h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-[13px] font-medium transition-all duration-150 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-[0_1px_2px_rgba(15,23,42,0.08)] [&_svg]:size-3.5', className)}
     {...props}
   />
 ));

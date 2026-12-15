@@ -71,6 +71,14 @@ It is **not** a hosting business: there is no registration, billing, subscriptio
 - **Rollback** starts a new deployment from a previous successful image (kept on the node) with the same health-gated cutover.
 - Build logs are streamed into the deployment record during the job and displayed live in the UI/CLI.
 - Runtime templates are database rows (editable in Settings → Templates), seeded with Laravel, PHP, Node, Next.js, React, Python, Django, FastAPI, Flask, Go and Static. Placeholders allow version/port/build command customization. New custom templates can be added without backend changes.
+- **Selectable runtime versions (all real base images):**
+  - Laravel — PHP 8.6, 8.5, 8.4, 8.3, 8.2 (default 8.5)
+  - PHP — PHP 8.6, 8.5, 8.4, 8.3, 8.2, 8.1 (default 8.5)
+  - Node.js / Next.js / React — Node.js 26, 24, 22, 20, 18 (default 24)
+  - Python / Django / FastAPI / Flask — Python 3.15, 3.14, 3.13, 3.12, 3.11, 3.10 (default 3.13; Gunicorn/Uvicorn installed automatically for the frameworks)
+  - Go — 1.27, 1.26, 1.25, 1.24, 1.23, 1.22 (default 1.27)
+  - Static websites use bundled Nginx 1.27; Dockerfile / Compose / prebuilt image runtimes use the version defined by your own image.
+  - Existing installs are upgraded by a forward-only migration (`2026_01_02_000001_upgrade_builtin_runtime_templates`) that preserves customized Dockerfiles.
 
 ### Game servers
 - Templates in `game_templates` (seeded, editable, extensible): Minecraft Java family, Bedrock, SA-MP, FiveM, Terraria, custom.

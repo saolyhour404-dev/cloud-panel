@@ -225,8 +225,7 @@ export default function ProjectDetailPage() {
         <TabsContent value="overview" className="space-y-4">
           {!p.active_deployment ? (
             <Card className="overflow-hidden">
-              <div className="relative p-6 sm:p-8">
-                <div className="pointer-events-none absolute inset-0 bg-grid opacity-25" />
+              <div className="relative p-6 sm:p-7">
                 <div className="relative flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
                   <div className="max-w-2xl">
                     <Badge variant="purple" className="mb-3">Ready to launch</Badge>

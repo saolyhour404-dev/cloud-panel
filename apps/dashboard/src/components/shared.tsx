@@ -18,9 +18,9 @@ export function PageHeader({ title, description, actions, eyebrow }: { title: Re
   return (
     <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
       <div className="min-w-0">
-        {eyebrow ? <div className="mb-2 text-[11px] font-semibold uppercase tracking-[0.16em] text-primary">{eyebrow}</div> : null}
-        <h1 className="text-2xl font-semibold tracking-tight text-foreground sm:text-[28px]">{title}</h1>
-        {description ? <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-muted-foreground">{description}</p> : null}
+        {eyebrow ? <div className="mb-1.5 text-[11.5px] font-medium uppercase tracking-[0.12em] text-muted-foreground/80">{eyebrow}</div> : null}
+        <h1 className="text-[22px] font-semibold tracking-[-0.02em] text-foreground sm:text-[26px]">{title}</h1>
+        {description ? <p className="mt-1.5 max-w-2xl text-[13.5px] leading-relaxed text-muted-foreground">{description}</p> : null}
       </div>
       {actions ? <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div> : null}
     </div>
@@ -29,13 +29,12 @@ export function PageHeader({ title, description, actions, eyebrow }: { title: Re
 
 export function EmptyState({ icon: Icon = Inbox, title, description, action, className }: { icon?: LucideIcon; title: string; description?: React.ReactNode; action?: React.ReactNode; className?: string }) {
   return (
-    <div className={cn('relative flex flex-col items-center justify-center overflow-hidden rounded-2xl border border-dashed border-border-strong bg-surface/40 px-6 py-14 text-center', className)}>
-      <div className="pointer-events-none absolute inset-0 bg-dots opacity-40" />
-      <div className="relative mb-4 flex size-14 items-center justify-center rounded-2xl border border-border bg-card text-primary shadow-[0_16px_40px_-16px_var(--primary)]">
-        <Icon className="size-6" />
+    <div className={cn('relative flex flex-col items-center justify-center overflow-hidden rounded-2xl border border-dashed border-border-strong/70 bg-surface-2/50 px-6 py-14 text-center', className)}>
+      <div className="relative mb-4 flex size-12 items-center justify-center rounded-xl border border-border bg-card text-muted-foreground">
+        <Icon className="size-5" />
       </div>
-      <h3 className="relative text-base font-semibold text-foreground">{title}</h3>
-      {description ? <p className="relative mt-2 max-w-md text-sm leading-relaxed text-muted-foreground">{description}</p> : null}
+      <h3 className="relative text-[15px] font-semibold text-foreground">{title}</h3>
+      {description ? <p className="relative mt-1.5 max-w-md text-[13px] leading-relaxed text-muted-foreground">{description}</p> : null}
       {action ? <div className="relative mt-5 flex flex-wrap justify-center gap-2">{action}</div> : null}
     </div>
   );
@@ -43,9 +42,9 @@ export function EmptyState({ icon: Icon = Inbox, title, description, action, cla
 
 export function ErrorState({ error, onRetry, className }: { error: unknown; onRetry?: () => void; className?: string }) {
   return (
-    <div className={cn('flex flex-col items-center justify-center rounded-2xl border border-danger/25 bg-danger/[0.04] px-6 py-10 text-center', className)}>
-      <div className="mb-3 flex size-11 items-center justify-center rounded-xl bg-danger/10 text-danger">
-        <AlertTriangle className="size-5" />
+    <div className={cn('flex flex-col items-center justify-center rounded-2xl border border-danger/20 bg-danger/[0.035] px-6 py-10 text-center', className)}>
+      <div className="mb-3 flex size-10 items-center justify-center rounded-xl bg-danger/10 text-danger">
+        <AlertTriangle className="size-[18px]" />
       </div>
       <p className="text-sm font-medium text-foreground">Something did not load correctly</p>
       <p className="mt-1 max-w-lg text-[13px] leading-relaxed text-muted-foreground">{getErrorMessage(error)}</p>
@@ -114,25 +113,25 @@ export function CopyButton({ value, label = 'Copy', size = 'icon-sm', variant = 
 
 export function StatCard({ label, value, hint, icon: Icon, tone = 'purple', href, className }: { label: string; value: React.ReactNode; hint?: React.ReactNode; icon: LucideIcon; tone?: StatusTone; href?: string; className?: string }) {
   const tones: Record<StatusTone, string> = {
-    success: 'from-success/20 to-success/5 text-success border-success/20',
-    warning: 'from-warning/20 to-warning/5 text-warning border-warning/20',
-    danger: 'from-danger/20 to-danger/5 text-danger border-danger/20',
-    info: 'from-accent/20 to-accent/5 text-accent border-accent/20',
-    neutral: 'from-muted to-muted/30 text-muted-foreground border-border',
-    purple: 'from-primary/25 to-primary/5 text-primary border-primary/20',
+    success: 'bg-success/10 text-success',
+    warning: 'bg-warning/10 text-warning',
+    danger: 'bg-danger/10 text-danger',
+    info: 'bg-accent/10 text-accent',
+    neutral: 'bg-muted text-muted-foreground',
+    purple: 'bg-primary/10 text-primary',
   };
   const inner = (
     <>
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-[12.5px] font-medium text-muted-foreground">{label}</p>
-          <p className="mt-1.5 truncate text-[26px] font-semibold leading-none tracking-tight text-foreground">{value}</p>
+          <p className="mt-2 truncate text-[25px] font-semibold leading-none tracking-[-0.02em] text-foreground">{value}</p>
         </div>
-        <span className={cn('flex size-10 shrink-0 items-center justify-center rounded-xl border bg-gradient-to-br', tones[tone])}>
-          <Icon className="size-[18px]" />
+        <span className={cn('flex size-9 shrink-0 items-center justify-center rounded-lg', tones[tone])}>
+          <Icon className="size-[17px]" />
         </span>
       </div>
-      {hint ? <div className="mt-3 text-xs text-muted-foreground">{hint}</div> : null}
+      {hint ? <div className="mt-3.5 text-xs leading-relaxed text-muted-foreground">{hint}</div> : null}
     </>
   );
   const cls = cn('card-hover block rounded-2xl border border-border bg-card p-5', href && 'cursor-pointer', className);

@@ -7,17 +7,17 @@ import { Loader2 } from 'lucide-react';
 import { cn } from '@cloud-panel/shared';
 
 const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg text-sm font-medium transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-50 active:scale-[0.98] [&_svg]:size-4 [&_svg]:shrink-0',
+  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg text-[13.5px] font-medium transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-50 active:scale-[0.985] [&_svg]:size-4 [&_svg]:shrink-0',
   {
     variants: {
       variant: {
-        default: 'bg-primary text-primary-foreground shadow-[0_8px_24px_-10px_var(--primary)] hover:bg-primary-hover',
-        secondary: 'bg-surface-2 text-foreground border border-border hover:border-border-strong hover:bg-muted',
+        default: 'bg-primary text-primary-foreground shadow-[0_1px_2px_rgba(15,23,42,0.12),inset_0_1px_0_rgba(255,255,255,0.12)] hover:bg-primary-hover',
+        secondary: 'border border-border bg-card text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-border-strong hover:bg-surface-2',
         outline: 'border border-border bg-transparent text-foreground hover:bg-surface-2 hover:border-border-strong',
-        ghost: 'text-muted-foreground hover:bg-surface-2 hover:text-foreground',
-        destructive: 'bg-danger/90 text-white shadow-[0_8px_24px_-10px_var(--danger)] hover:bg-danger',
-        'destructive-outline': 'border border-danger/35 text-danger bg-danger/5 hover:bg-danger/10',
-        success: 'bg-success/90 text-[#04140b] hover:bg-success',
+        ghost: 'text-muted-foreground hover:bg-muted hover:text-foreground',
+        destructive: 'bg-danger text-white shadow-[0_1px_2px_rgba(15,23,42,0.12)] hover:brightness-110',
+        'destructive-outline': 'border border-danger/25 text-danger bg-transparent hover:bg-danger/10',
+        success: 'bg-success text-white hover:brightness-110',
         link: 'text-primary underline-offset-4 hover:underline',
       },
       size: {

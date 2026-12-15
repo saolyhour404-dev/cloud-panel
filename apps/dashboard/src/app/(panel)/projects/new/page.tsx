@@ -59,6 +59,25 @@ const schema = z.object({
 
 type Values = z.infer<typeof schema>;
 
+const VERSION_KIND: Record<string, string> = {
+  laravel: 'PHP', php: 'PHP', node: 'Node.js', next: 'Node.js', react: 'Node.js',
+  python: 'Python', django: 'Python', fastapi: 'Python', flask: 'Python', go: 'Go',
+};
+
+const VERSION_HINT: Record<string, string> = {
+  PHP: 'PHP-FPM Alpine base image. Composer dependencies are installed in an isolated build stage; Nginx + PHP-FPM serve the app.',
+  'Node.js': 'Node.js Alpine image used to install dependencies, run the build and serve the app.',
+  Python: 'Python slim base image. Gunicorn or Uvicorn is installed automatically for Django, Flask and FastAPI.',
+  Go: 'Go Alpine toolchain image used to compile the static binary, copied into a minimal Alpine runtime.',
+};
+
+const NO_VERSION_NOTE: Record<string, string> = {
+  static: 'Bundled Nginx 1.27 (no language runtime build)',
+  dockerfile: 'Defined by your Dockerfile',
+  docker_compose: 'Defined by your Compose services',
+  image: 'Defined by the selected Docker image',
+};
+
 const STEPS = [
   { id: 1, title: 'Basics & runtime', description: 'What are you deploying?', icon: Layers },
   { id: 2, title: 'Source & build', description: 'Where the code comes from', icon: Code2 },
@@ -248,7 +267,7 @@ export default function NewProjectPage() {
           const active = step === s.id;
           const done = step > s.id;
           return (
-            <button key={s.id} type="button" onClick={() => s.id < step && setStep(s.id)} className={cn('flex items-center gap-3 rounded-2xl border p-4 text-left transition-all', active ? 'border-primary/40 bg-primary/[0.06] shadow-[0_16px_40px_-24px_var(--primary)]' : done ? 'border-success/25 bg-success/[0.04]' : 'border-border bg-card opacity-70')}>
+            <button key={s.id} type="button" onClick={() => s.id < step && setStep(s.id)} className={cn('flex items-center gap-3 rounded-2xl border p-4 text-left transition-all', active ? 'border-primary/35 bg-primary/[0.04]' : done ? 'border-success/25 bg-success/[0.03]' : 'border-border bg-card opacity-75')}>
               <span className={cn('flex size-9 shrink-0 items-center justify-center rounded-xl border text-sm font-semibold', active ? 'border-primary/30 bg-primary/15 text-primary' : done ? 'border-success/30 bg-success/10 text-success' : 'border-border bg-surface-2 text-muted-foreground')}>
                 {done ? <Check className="size-4" /> : <Icon className="size-4" />}
               </span>
@@ -303,19 +322,36 @@ export default function NewProjectPage() {
                       {templates.map((t) => (
                         <button key={t.slug} type="button" onClick={() => chooseRuntime(t.slug)} disabled={['dockerfile', 'docker_compose', 'image'].includes(t.slug)} className={cn('flex items-center gap-3 rounded-xl border p-3 text-left transition-all disabled:cursor-not-allowed disabled:opacity-40', values.runtime === t.slug ? 'border-primary/50 bg-primary/[0.07] ring-2 ring-primary/15' : 'border-border bg-surface/40 hover:border-border-strong')}>
                           <RuntimeMark runtime={t.slug} />
-                          <div className="min-w-0"><p className="truncate text-[13px] font-medium">{t.name}</p><p className="truncate text-[11.5px] text-muted-foreground">{t.category === 'static' ? 'Static hosting' : t.default_version ? `Default ${t.default_version}` : 'Custom build'}</p></div>
+                          <div className="min-w-0"><p className="truncate text-[13px] font-medium">{t.name}</p><p className="truncate text-[11.5px] text-muted-foreground">{t.category === 'static' ? 'Static hosting' : t.version_options.length > 1 ? `Default ${t.default_version} · ${t.version_options.length} versions` : t.default_version ? `Default ${t.default_version}` : 'Custom build'}</p></div>
                         </button>
                       ))}
                     </div>
                     {selectedTemplate?.description ? <p className="mt-4 rounded-xl border border-border bg-surface/50 px-3.5 py-3 text-[12.5px] leading-relaxed text-muted-foreground">{selectedTemplate.description}</p> : null}
                     {selectedTemplate && selectedTemplate.version_options.length > 0 ? (
                       <div className="mt-4 grid gap-4 sm:grid-cols-2">
-                        <Field label="Runtime version" htmlFor="runtime_version" hint="Versions available in this template.">
+                        <Field
+                          label={`Runtime version${VERSION_KIND[selectedTemplate.slug] ? ` — ${VERSION_KIND[selectedTemplate.slug]}` : ''}`}
+                          htmlFor="runtime_version"
+                          hint={`${selectedTemplate.version_options.length} versions available (${selectedTemplate.version_options.join(', ')}). ${VERSION_HINT[VERSION_KIND[selectedTemplate.slug]] || 'The version is baked into the image at build time.'}`}
+                        >
                           <NativeSelect id="runtime_version" {...register('runtime_version')}>
-                            {selectedTemplate.version_options.map((v) => <option key={v} value={v}>{v}</option>)}
+                            {selectedTemplate.version_options.map((v) => (
+                              <option key={v} value={v}>{VERSION_KIND[selectedTemplate.slug] ? `${VERSION_KIND[selectedTemplate.slug]} ${v}` : v}{v === selectedTemplate.default_version ? ' (recommended)' : ''}</option>
+                            ))}
                           </NativeSelect>
                         </Field>
+                        <div className="rounded-xl border border-border bg-surface/50 p-3.5 text-[12px] leading-relaxed text-muted-foreground sm:self-start">
+                          <span className="font-medium text-foreground">Every version is a real, maintained base image.</span> The selected version is written into the rendered Dockerfile (`FROM …:version`) and used for every deploy and rebuild of this project.
+                        </div>
                       </div>
+                    ) : selectedTemplate ? (
+                      <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                        <Field label="Runtime version" htmlFor="runtime_version_fixed" hint="This runtime does not select a language version at deploy time.">
+                          <Input id="runtime_version_fixed" disabled value={NO_VERSION_NOTE[selectedTemplate.slug] || 'Defined by the template / image'} />
+                        </Field>
+                      </div>
+                    ) : values.runtime === 'auto' ? (
+                      <p className="mt-4 rounded-xl border border-border bg-surface/50 px-3.5 py-3 text-[12.5px] leading-relaxed text-muted-foreground">Auto-detect chooses the framework from your files and uses its recommended runtime version. Pick a specific template above to choose any supported version.</p>
                     ) : null}
                   </CardContent>
                 </Card>
@@ -509,8 +545,7 @@ export default function NewProjectPage() {
           {/* Summary sidebar */}
           <div className="space-y-4 xl:sticky xl:top-24 xl:self-start">
             <Card className="overflow-hidden">
-              <div className="relative border-b border-border bg-gradient-to-br from-primary/15 via-transparent to-accent/10 p-5">
-                <div className="pointer-events-none absolute inset-0 bg-grid opacity-25" />
+              <div className="relative border-b border-border bg-surface-2/50 p-5">
                 <div className="relative flex items-center gap-3">
                   <RuntimeMark runtime={values.runtime} className="size-11 rounded-xl" />
                   <div className="min-w-0">

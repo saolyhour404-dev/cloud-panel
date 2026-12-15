@@ -2,7 +2,7 @@ import * as React from 'react';
 import { cn } from '@cloud-panel/shared';
 
 export function Card({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn('rounded-2xl border border-border bg-card text-card-foreground shadow-[0_1px_0_0_color-mix(in_srgb,var(--foreground)_4%,transparent)_inset,0_20px_50px_-32px_color-mix(in_srgb,var(--shadow-color)_60%,transparent)]', className)} {...props} />;
+  return <div className={cn('rounded-2xl border border-border bg-card text-card-foreground shadow-[0_1px_2px_color-mix(in_srgb,var(--shadow-color)_8%,transparent),0_1px_3px_color-mix(in_srgb,var(--shadow-color)_6%,transparent)]', className)} {...props} />;
 }
 
 export function CardHeader({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {

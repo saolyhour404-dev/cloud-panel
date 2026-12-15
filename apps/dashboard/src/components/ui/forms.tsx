@@ -14,14 +14,14 @@ export const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttribute
       return (
         <div className="relative">
           <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground [&_svg]:size-4">{icon}</span>
-          <input ref={ref} className={cn('flex h-9 w-full rounded-lg border border-border bg-surface px-3 py-1.5 pl-9 text-sm text-foreground shadow-sm transition-colors placeholder:text-muted-foreground/70 focus-visible:border-primary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20 disabled:cursor-not-allowed disabled:opacity-50', className)} {...props} />
+          <input ref={ref} className={cn('flex h-9 w-full rounded-lg border border-border bg-card px-3 py-1.5 pl-9 text-sm text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-[border-color,box-shadow,background-color] duration-150 placeholder:text-muted-foreground/65 hover:border-border-strong focus-visible:border-primary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/15 disabled:cursor-not-allowed disabled:bg-muted/50 disabled:opacity-60', className)} {...props} />
         </div>
       );
     }
     return (
       <input
         ref={ref}
-        className={cn('flex h-9 w-full rounded-lg border border-border bg-surface px-3 py-1.5 text-sm text-foreground shadow-sm transition-colors file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground/70 focus-visible:border-primary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20 disabled:cursor-not-allowed disabled:opacity-50', className)}
+        className={cn('flex h-9 w-full rounded-lg border border-border bg-card px-3 py-1.5 text-sm text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-[border-color,box-shadow,background-color] duration-150 file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground/65 hover:border-border-strong focus-visible:border-primary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/15 disabled:cursor-not-allowed disabled:bg-muted/50 disabled:opacity-60', className)}
         {...props}
       />
     );
@@ -32,7 +32,7 @@ Input.displayName = 'Input';
 export const Textarea = React.forwardRef<HTMLTextAreaElement, React.TextareaHTMLAttributes<HTMLTextAreaElement>>(({ className, ...props }, ref) => (
   <textarea
     ref={ref}
-    className={cn('flex min-h-[84px] w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground shadow-sm transition-colors placeholder:text-muted-foreground/70 focus-visible:border-primary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20 disabled:cursor-not-allowed disabled:opacity-50', className)}
+    className={cn('flex min-h-[84px] w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-[border-color,box-shadow] duration-150 placeholder:text-muted-foreground/65 hover:border-border-strong focus-visible:border-primary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/15 disabled:cursor-not-allowed disabled:bg-muted/50 disabled:opacity-60', className)}
     {...props}
   />
 ));
@@ -85,7 +85,7 @@ export const SelectValue = SelectPrimitive.Value;
 export const SelectTrigger = React.forwardRef<HTMLButtonElement, React.ComponentPropsWithoutRef<typeof SelectPrimitive.Trigger>>(({ className, children, ...props }, ref) => (
   <SelectPrimitive.Trigger
     ref={ref}
-    className={cn('flex h-9 w-full items-center justify-between gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground shadow-sm transition-colors data-[placeholder]:text-muted-foreground/70 focus:border-primary/60 focus:outline-none focus:ring-2 focus:ring-primary/20 disabled:cursor-not-allowed disabled:opacity-50 [&>span]:truncate', className)}
+    className={cn('flex h-9 w-full items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-[border-color,box-shadow] duration-150 data-[placeholder]:text-muted-foreground/65 hover:border-border-strong focus:border-primary/60 focus:outline-none focus:ring-2 focus:ring-primary/15 disabled:cursor-not-allowed disabled:bg-muted/50 disabled:opacity-60 [&>span]:truncate', className)}
     {...props}
   >
     {children}
@@ -129,7 +129,7 @@ SelectItem.displayName = 'SelectItem';
 export function NativeSelect({ className, children, ...props }: React.SelectHTMLAttributes<HTMLSelectElement>) {
   return (
     <select
-      className={cn('flex h-9 w-full appearance-none rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground shadow-sm focus-visible:border-primary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20 disabled:cursor-not-allowed disabled:opacity-50', className)}
+      className={cn('flex h-9 w-full appearance-none rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-[border-color,box-shadow] duration-150 hover:border-border-strong focus-visible:border-primary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/15 disabled:cursor-not-allowed disabled:bg-muted/50 disabled:opacity-60', className)}
       {...props}
     >
       {children}
@@ -165,7 +165,7 @@ export const PasswordInput = React.forwardRef<HTMLInputElement, React.InputHTMLA
   const [visible, setVisible] = React.useState(false);
   return (
     <div className="relative">
-      <input ref={ref} type={visible ? 'text' : 'password'} className={cn('flex h-9 w-full rounded-lg border border-border bg-surface px-3 py-1.5 pr-10 text-sm text-foreground shadow-sm transition-colors placeholder:text-muted-foreground/70 focus-visible:border-primary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20 disabled:cursor-not-allowed disabled:opacity-50', className)} {...props} />
+      <input ref={ref} type={visible ? 'text' : 'password'} className={cn('flex h-9 w-full rounded-lg border border-border bg-card px-3 py-1.5 pr-10 text-sm text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-[border-color,box-shadow] duration-150 placeholder:text-muted-foreground/65 hover:border-border-strong focus-visible:border-primary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/15 disabled:cursor-not-allowed disabled:bg-muted/50 disabled:opacity-60', className)} {...props} />
       <button type="button" tabIndex={-1} onClick={() => setVisible((v) => !v)} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground transition-colors hover:text-foreground" aria-label={visible ? 'Hide password' : 'Show password'}>
         {visible ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
       </button>
