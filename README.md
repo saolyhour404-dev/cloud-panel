@@ -83,7 +83,7 @@ It is **not** a hosting business: there is no registration, billing, subscriptio
 ### Game servers
 - Templates in `game_templates` (seeded, editable, extensible): Minecraft Java family, Bedrock, SA-MP, FiveM, Terraria, custom.
 - Each server: start/stop/restart/kill, live console (xterm.js + WebSocket), stdin command endpoint and quick commands, file manager, optional SFTP sidecar (`atmoz/sftp:alpine`) with its own credentials and port, persistent volume, backups/restore, logs, player counts through RCON where supported (`rcon-cli list` for itzg images), variables, startup override, CPU/RAM/disk limits.
-- Images: `itzg/minecraft-server:java21`, `itzg/minecraft-bedrock-server:latest`, `ghcr.io/pterodactyl/games:samp`, `spritsail/fivem:latest`, `ryshe/terraria:latest`. SA-MP/FiveM runtime images need your server files/license key — the UI explains this.
+- Images: `itzg/minecraft-server:java25` (default; `java21` and `java17` also selectable), `itzg/minecraft-bedrock-server:latest`, `ghcr.io/pterodactyl/games:samp`, `spritsail/fivem:latest`, `ryshe/terraria:latest`. SA-MP/FiveM runtime images need your server files/license key — the UI explains this.
 
 ### Databases
 - PostgreSQL 17/16/15, MySQL 8.4/8.0, MariaDB 11.4/10.11, Redis 7.4/7.2.

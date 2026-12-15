@@ -6,14 +6,14 @@ Game servers run as isolated Docker containers on nodes with the `game` (or `gen
 
 | Slug | Image | Port | Notes |
 |---|---|---|---|
-| `minecraft-java` | `itzg/minecraft-server:java21` | 25565/tcp | Vanilla; variables include `TYPE`, `VERSION`, `MEMORY`, `EULA`, `DIFFICULTY`, `MAX_PLAYERS`, `ONLINE_MODE`, `ENABLE_RCON`, `RCON_PASSWORD`, `MOTD` |
-| `minecraft-paper` | `itzg/minecraft-server:java21` | 25565/tcp | Sets `TYPE=PAPER` |
-| `minecraft-purpur` | `itzg/minecraft-server:java21` | 25565/tcp | `TYPE=PURPUR` |
-| `minecraft-fabric` | `itzg/minecraft-server:java21` | 25565/tcp | `TYPE=FABRIC`; add mods to `/data/mods` via Files/SFTP |
-| `minecraft-forge` | `itzg/minecraft-server:java21` | 25565/tcp | `TYPE=FORGE`; set version via `VERSION` |
-| `minecraft-neoforge` | `itzg/minecraft-server:java21` | 25565/tcp | `TYPE=NEOFORGE` |
-| `minecraft-velocity` | `itzg/minecraft-server:java21` | 25565/tcp | Proxy; consider `ONLINE_MODE=FALSE` behind a private network |
-| `minecraft-waterfall` | `itzg/minecraft-server:java21` | 25565/tcp | BungeeCord-compatible proxy |
+| `minecraft-java` | `itzg/minecraft-server:java25` | 25565/tcp | Vanilla; variables include `TYPE`, `VERSION`, `MEMORY`, `EULA`, `DIFFICULTY`, `MAX_PLAYERS`, `ONLINE_MODE`, `ENABLE_RCON`, `RCON_PASSWORD`, `MOTD` |
+| `minecraft-paper` | `itzg/minecraft-server:java25` | 25565/tcp | Sets `TYPE=PAPER` |
+| `minecraft-purpur` | `itzg/minecraft-server:java25` | 25565/tcp | `TYPE=PURPUR` |
+| `minecraft-fabric` | `itzg/minecraft-server:java25` | 25565/tcp | `TYPE=FABRIC`; add mods to `/data/mods` via Files/SFTP |
+| `minecraft-forge` | `itzg/minecraft-server:java25` | 25565/tcp | `TYPE=FORGE`; set version via `VERSION` |
+| `minecraft-neoforge` | `itzg/minecraft-server:java25` | 25565/tcp | `TYPE=NEOFORGE` |
+| `minecraft-velocity` | `itzg/minecraft-server:java25` | 25565/tcp | Proxy; consider `ONLINE_MODE=FALSE` behind a private network |
+| `minecraft-waterfall` | `itzg/minecraft-server:java25` | 25565/tcp | BungeeCord-compatible proxy |
 | `minecraft-bedrock` | `itzg/minecraft-bedrock-server:latest` | 19132/udp | `EULA`, `VERSION`, `SERVER_NAME`, `GAMEMODE`, `DIFFICULTY`, `MAX_PLAYERS` |
 | `samp` | `ghcr.io/pterodactyl/games:samp` | 7777/udp (+7778/udp) | Runtime image only: upload `samp03svr`, `server.cfg`, gamemodes/scripts via Files/SFTP, working dir `/home/container`, startup `./samp03svr` |
 | `fivem` | `spritsail/fivem:latest` | 30120 tcp+udp (+30110/tcp txAdmin) | Runtime image only: set `FS_KEY` (Cfx.re license) and upload server data directory via Files/SFTP |
@@ -89,6 +89,7 @@ Variable keys must match `^[A-Z0-9_]{1,64}$`. Environment values are strings; va
 ## Troubleshooting
 
 - **Container exits immediately / error status:** open Logs tab. Common causes: `EULA` not `TRUE`, Java heap (`MEMORY`) larger than the container memory limit, bad Forge/NeoForge version, missing SA-MP/FiveM files or license key.
+- **`UnsupportedClassVersionError ... class file version 69.0 ... up to 65.0`:** the Minecraft version requires Java 25 but the server is still on the `java21` image. Edit the game server and change the image to `itzg/minecraft-server:java25` (world data is preserved), or redeploy with the updated templates. Minecraft 26.x requires Java 25; older versions can stay on `java21`/`java17`.
 - **Port already allocated:** choose another public host port; the API pre-checks known game/SFTP ports, Docker catches the rest.
 - **SFTP connection refused:** verify the SFTP sidecar is running (`docker ps | grep cp-sftp`), the host firewall allows the port, and reveal credentials again.
 - **Player count stays empty:** enable `ENABLE_RCON=TRUE` with a password on itzg Java servers; Bedrock/other images don't expose RCON player counts here.
