@@ -324,7 +324,7 @@ services:
       context: .
       dockerfile: infrastructure/docker/dashboard.Dockerfile
       args:
-        NEXT_PUBLIC_API_BASE: /backend
+        NEXT_PUBLIC_API_BASE: /
         API_INTERNAL_URL: http://api:8000
     image: cloud-panel-dashboard:latest
     restart: unless-stopped
@@ -334,7 +334,7 @@ services:
     environment:
       NODE_ENV: production
       API_INTERNAL_URL: http://api:8000
-      NEXT_PUBLIC_API_BASE: /backend
+      NEXT_PUBLIC_API_BASE: /
     labels:
       traefik.enable: "true"
       traefik.docker.network: cloud-panel

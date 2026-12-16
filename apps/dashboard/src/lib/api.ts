@@ -42,7 +42,13 @@ import type {
   User,
 } from '@cloud-panel/types';
 
-export const API_BASE = (process.env.NEXT_PUBLIC_API_BASE || '/backend').replace(/\/$/, '');
+const rawApiBase = process.env.NEXT_PUBLIC_API_BASE;
+export const API_BASE =
+  rawApiBase === undefined
+    ? '/backend'
+    : rawApiBase.trim() === '' || rawApiBase.trim() === '/'
+      ? ''
+      : rawApiBase.replace(/\/$/, '');
 
 export class ApiError extends Error {
   status: number;
