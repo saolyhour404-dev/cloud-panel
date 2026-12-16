@@ -31,6 +31,7 @@ class DeploymentService
         private readonly SettingsService $settings,
         private readonly ProjectSftpService $sftp,
         private readonly ProjectPortService $ports,
+        private readonly DomainService $domains,
     ) {}
 
     public function queue(Project $project, string $triggeredBy = 'panel', array $meta = []): ProjectDeployment
@@ -142,19 +143,21 @@ class DeploymentService
 
             $node = $this->selectNode($project);
             $ownContainers = $this->projectContainers($project);
-            if (! $project->host_port) {
-                try {
-                    $project->update(['host_port' => $this->ports->allocate($node, $project->id, $ownContainers)]);
-                } catch (OperationException $e) {
-                    throw new UnprocessableEntityHttpException($e->getMessage());
-                }
-            } else {
-                // A custom port still has to be free on the selected node before we
-                // try to bind it (other workloads may already own it there).
-                try {
-                    $this->ports->assertAvailable((int) $project->host_port, $node, $project->id, $ownContainers);
-                } catch (OperationException $e) {
-                    throw new UnprocessableEntityHttpException($e->getMessage());
+            if ($project->expose_host_port !== false) {
+                if (! $project->host_port) {
+                    try {
+                        $project->update(['host_port' => $this->ports->allocate($node, $project->id, $ownContainers)]);
+                    } catch (OperationException $e) {
+                        throw new UnprocessableEntityHttpException($e->getMessage());
+                    }
+                } else {
+                    // A custom port still has to be free on the selected node before we
+                    // try to bind it (other workloads may already own it there).
+                    try {
+                        $this->ports->assertAvailable((int) $project->host_port, $node, $project->id, $ownContainers);
+                    } catch (OperationException $e) {
+                        throw new UnprocessableEntityHttpException($e->getMessage());
+                    }
                 }
             }
 
@@ -408,6 +411,7 @@ class DeploymentService
         $contextTar = null;
         $archiveOverride = is_string($deployment->meta['source_archive_override'] ?? null) ? $deployment->meta['source_archive_override'] : null;
         $newContainerName = null;
+        $autoCreatedDomain = null;
         $agent = null;
         $stoppedPreviousContainer = null;
         $previousContainer = null;
@@ -634,9 +638,21 @@ class DeploymentService
             if ($processOnly && trim((string) $project->health_path) === '') {
                 $append('No HTTP health path configured — checking process stability (container must stay running)');
             }
+            if (! $processOnly && ! $detectedWorker && $project->auto_domain !== false) {
+                try {
+                    $autoCreatedDomain = $this->domains->provisionAutoDomain($project, $node, false, 'https', false);
+                    if ($autoCreatedDomain) {
+                        $scheme = $autoCreatedDomain->ssl_enabled ? 'https' : 'http';
+                        $append("Auto-provisioned domain: {$scheme}://{$autoCreatedDomain->host}");
+                    }
+                } catch (\Throwable $e) {
+                    $append('Warning: could not auto-provision domain: '.$e->getMessage());
+                }
+            }
             $spec = $this->containerSpec($project, $node, $deployment, $runtime, $imageRef, $startCommand, $detected, $version, $processOnly);
             $previousContainer = $project->activeDeployment?->container_name;
-            if ($previousContainer && $previousContainer !== $newContainerName && $project->host_port) {
+            $shouldExposeHostPort = $project->expose_host_port !== false && (bool) $project->host_port;
+            if ($previousContainer && $previousContainer !== $newContainerName && $shouldExposeHostPort) {
                 // A host port can only be bound by one container at a time. Stop the
                 // previous production container before starting the replacement; it is
                 // restarted automatically if the new deployment fails its health check.
@@ -751,7 +767,7 @@ class DeploymentService
                     'image' => $imageRef,
                     'status' => 'running',
                     'state' => 'running',
-                    'ports' => [['container' => (int) $project->port, 'host' => $project->host_port ? (int) $project->host_port : null, 'protocol' => 'tcp']],
+                    'ports' => [['container' => (int) $project->port, 'host' => ($project->expose_host_port !== false && $project->host_port) ? (int) $project->host_port : null, 'protocol' => 'tcp']],
                     'last_seen_at' => now(),
                 ],
             );
@@ -813,6 +829,13 @@ class DeploymentService
                 'container' => $newContainerName,
             ]);
         } catch (\Throwable $e) {
+            if ($autoCreatedDomain !== null) {
+                try {
+                    $autoCreatedDomain->certificate()->delete();
+                    $autoCreatedDomain->delete();
+                } catch (\Throwable) {
+                }
+            }
             if ($stoppedPreviousContainer && $agent) {
                 try {
                     $agent->containerAction($stoppedPreviousContainer, 'start');
@@ -924,6 +947,8 @@ class DeploymentService
             ];
         }
 
+        $publishHostPort = ($project->expose_host_port !== false && $project->host_port) ? (int) $project->host_port : null;
+
         $spec = [
             'name' => $project->containerNameFor($deployment->id),
             'image' => $imageRef,
@@ -934,7 +959,7 @@ class DeploymentService
             'cpuLimit' => (float) $project->cpu_limit,
             'memoryLimitMb' => (int) $project->memory_limit_mb,
             'storageLimitMb' => (int) $project->storage_limit_mb,
-            'ports' => [['container' => (int) $project->port, 'host' => $project->host_port ? (int) $project->host_port : null, 'protocol' => 'tcp']],
+            'ports' => [['container' => (int) $project->port, 'host' => $publishHostPort, 'protocol' => 'tcp']],
             'network' => $this->traefik->network(),
             'networkAliases' => [$project->slug],
             'restartPolicy' => 'unless-stopped',
@@ -1133,6 +1158,7 @@ class DeploymentService
     {
         $workspace = null;
         $contextTar = null;
+        $autoCreatedDomain = null;
         $archiveOverride = is_string($deployment->meta['source_archive_override'] ?? null) ? $deployment->meta['source_archive_override'] : null;
         try {
             $append($archiveOverride ? 'Preparing edited Compose files from Files tab' : 'Fetching Compose source', 'Fetching source', 10);
@@ -1164,6 +1190,17 @@ class DeploymentService
             $append("Compose file {$composeFile} · primary service {$service}");
 
             $network = $this->traefik->network();
+            if (trim((string) $project->health_path) !== '' && $project->auto_domain !== false) {
+                try {
+                    $autoCreatedDomain = $this->domains->provisionAutoDomain($project, $node, false, 'https', false);
+                    if ($autoCreatedDomain) {
+                        $scheme = $autoCreatedDomain->ssl_enabled ? 'https' : 'http';
+                        $append("Auto-provisioned domain: {$scheme}://{$autoCreatedDomain->host}");
+                    }
+                } catch (\Throwable $e) {
+                    $append('Warning: could not auto-provision domain: '.$e->getMessage());
+                }
+            }
             $domains = $project->domains()->whereNotIn('status', ['disabled', 'error'])->get();
             $labels = array_merge($this->traefik->baseLabels(), $this->traefik->labelsForProject($project, $domains), [
                 'cloud-panel.project' => $project->id,
@@ -1189,7 +1226,7 @@ class DeploymentService
                         'mem_limit' => ((int) $project->memory_limit_mb).'m',
                         'cpus' => (float) $project->cpu_limit,
                         ...($composeHealthcheck ? ['healthcheck' => $composeHealthcheck] : []),
-                        ...($project->host_port ? ['ports' => ['0.0.0.0:'.(int) $project->host_port.':'.(int) $project->port]] : []),
+                        ...($project->expose_host_port !== false && $project->host_port ? ['ports' => ['0.0.0.0:'.(int) $project->host_port.':'.(int) $project->port]] : []),
                     ],
                 ],
                 'networks' => [
@@ -1243,7 +1280,7 @@ class DeploymentService
             ]);
             Container::updateOrCreate(
                 ['node_id' => $node->id, 'name' => $containerName],
-                ['project_id' => $project->id, 'image' => $chosen['image'] ?? null, 'status' => 'running', 'state' => 'running', 'ports' => [['container' => (int) $project->port, 'host' => $project->host_port ? (int) $project->host_port : null, 'protocol' => 'tcp']], 'last_seen_at' => now()],
+                ['project_id' => $project->id, 'image' => $chosen['image'] ?? null, 'status' => 'running', 'state' => 'running', 'ports' => [['container' => (int) $project->port, 'host' => ($project->expose_host_port !== false && $project->host_port) ? (int) $project->host_port : null, 'protocol' => 'tcp']], 'last_seen_at' => now()],
             );
             if ($previousContainer && $previousContainer !== $containerName) {
                 try {
@@ -1268,6 +1305,13 @@ class DeploymentService
                 'deployment_id' => $deployment->id, 'deployment_number' => $deployment->number, 'service' => $service,
             ]);
         } catch (\Throwable $e) {
+            if ($autoCreatedDomain !== null) {
+                try {
+                    $autoCreatedDomain->certificate()->delete();
+                    $autoCreatedDomain->delete();
+                } catch (\Throwable) {
+                }
+            }
             $this->markDeploymentFailed($deployment, $job, $e->getMessage(), null, null, (string) ($deployment->build_logs ?? ''));
         } finally {
             if ($workspace) {
@@ -1326,7 +1370,8 @@ class DeploymentService
         $stoppedOld = false;
         try {
             $append("Applying routing changes with replacement container {$newName}");
-            if ($project->host_port) {
+            $shouldExposeHostPort = $project->expose_host_port !== false && (bool) $project->host_port;
+            if ($shouldExposeHostPort) {
                 try {
                     $oldStatus = $agent->containerStatus($oldName, 10);
                     $oldBindsPort = collect($oldStatus['ports'] ?? [])->contains(fn ($p) => (int) ($p['host'] ?? 0) === (int) $project->host_port);
@@ -1346,7 +1391,7 @@ class DeploymentService
             $active->update(['container_name' => $newName]);
             Container::updateOrCreate(
                 ['node_id' => $node->id, 'name' => $newName],
-                ['project_id' => $project->id, 'image' => $active->image_tag, 'status' => 'running', 'state' => 'running', 'ports' => [['container' => (int) $project->port, 'host' => $project->host_port ? (int) $project->host_port : null, 'protocol' => 'tcp']], 'last_seen_at' => now()],
+                ['project_id' => $project->id, 'image' => $active->image_tag, 'status' => 'running', 'state' => 'running', 'ports' => [['container' => (int) $project->port, 'host' => ($project->expose_host_port !== false && $project->host_port) ? (int) $project->host_port : null, 'protocol' => 'tcp']], 'last_seen_at' => now()],
             );
             try {
                 $agent->removeContainer($oldName, true);

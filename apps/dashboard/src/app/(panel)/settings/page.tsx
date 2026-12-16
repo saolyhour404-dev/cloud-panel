@@ -67,12 +67,24 @@ function GeneralSettingsForm({ settings, onSaved }: { settings: ServerSettings; 
     panel_url: settings.panel_url || '',
     acme_email: settings.acme_email || '',
     default_domain: settings.default_domain || '',
+    auto_domain_enabled: settings.auto_domain_enabled !== false,
+    auto_domain_sslip_fallback: settings.auto_domain_sslip_fallback !== false,
     internal_domain: settings.internal_domain || '',
     default_dns_target: settings.default_dns_target || '',
     traefik_network: settings.traefik_network || 'cloud-panel',
   }));
   const save = useMutation({
-    mutationFn: () => settingsApi.update({ panel_name: form.panel_name, panel_url: form.panel_url, acme_email: form.acme_email || null, default_domain: form.default_domain || null, internal_domain: form.internal_domain || null, default_dns_target: form.default_dns_target || null, traefik_network: form.traefik_network }),
+    mutationFn: () => settingsApi.update({
+      panel_name: form.panel_name,
+      panel_url: form.panel_url,
+      acme_email: form.acme_email || null,
+      default_domain: form.default_domain || null,
+      auto_domain_enabled: form.auto_domain_enabled,
+      auto_domain_sslip_fallback: form.auto_domain_sslip_fallback,
+      internal_domain: form.internal_domain || null,
+      default_dns_target: form.default_dns_target || null,
+      traefik_network: form.traefik_network,
+    }),
     onSuccess: () => { toast.success('Panel settings saved'); void queryClient.invalidateQueries({ queryKey: ['settings'] }); onSaved(); },
     onError: (e) => toast.error(errorText(e)),
   });
@@ -85,9 +97,23 @@ function GeneralSettingsForm({ settings, onSaved }: { settings: ServerSettings; 
           <Field label="Panel URL" htmlFor="s-url" hint="Public URL of the dashboard, used for webhook URLs and agent snippets."><Input id="s-url" value={form.panel_url} onChange={(e) => setForm({ ...form, panel_url: e.target.value })} /></Field>
           <Field label="ACME email" htmlFor="s-acme" hint="Contact address for Let's Encrypt (configured on Traefik as well)."><Input id="s-acme" type="email" placeholder="admin@example.com" value={form.acme_email} onChange={(e) => setForm({ ...form, acme_email: e.target.value })} /></Field>
           <Field label="Traefik network" htmlFor="s-net" hint="Docker network shared by Traefik, the agent and workloads."><Input id="s-net" className="font-mono text-[12.5px]" value={form.traefik_network} onChange={(e) => setForm({ ...form, traefik_network: e.target.value })} /></Field>
-          <Field label="Public default domain" htmlFor="s-domain" hint="Optional. Used as a suggestion for project subdomains."><Input id="s-domain" placeholder="example.com" value={form.default_domain} onChange={(e) => setForm({ ...form, default_domain: e.target.value })} /></Field>
+          <Field label="Public default domain" htmlFor="s-domain" hint="Point wildcard *.apps.example.com at this server to give every deployed project an instant https://<slug>.apps.example.com domain."><Input id="s-domain" placeholder="apps.example.com" value={form.default_domain} onChange={(e) => setForm({ ...form, default_domain: e.target.value })} /></Field>
           <Field label="Internal development domain" htmlFor="s-internal" hint="Hosts under this suffix (and *.test / *.localhost / *.internal) are served over HTTP only with no ACME attempt."><Input id="s-internal" placeholder="dev.internal" value={form.internal_domain} onChange={(e) => setForm({ ...form, internal_domain: e.target.value })} /></Field>
           <Field label="Default DNS origin target" htmlFor="s-target" className="sm:col-span-2" hint="Public IP or hostname of your edge server. Suggested as the DNS target for new domains and game servers; each node's public_ip label overrides it."><Input id="s-target" placeholder="203.0.113.10" value={form.default_dns_target} onChange={(e) => setForm({ ...form, default_dns_target: e.target.value })} /></Field>
+          <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface/50 p-3.5 sm:col-span-2">
+            <span>
+              <span className="block text-[13px] font-medium">Auto-generate HTTPS domain on deploy</span>
+              <span className="block text-xs text-muted-foreground">When a web project deploys with no domains attached, automatically create <code className="font-mono text-[11px]">https://&lt;slug&gt;.{form.default_domain || '&lt;default-domain&gt;'}</code> and request Let&apos;s Encrypt SSL.</span>
+            </span>
+            <Switch checked={form.auto_domain_enabled} onCheckedChange={(v) => setForm({ ...form, auto_domain_enabled: v })} />
+          </label>
+          <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface/50 p-3.5 sm:col-span-2">
+            <span>
+              <span className="block text-[13px] font-medium">Use sslip.io fallback when no default domain is set</span>
+              <span className="block text-xs text-muted-foreground">Generates <code className="font-mono text-[11px]">https://&lt;slug&gt;.&lt;ip&gt;.sslip.io</code> automatically for nodes with a public IPv4 address. Setting your own wildcard default domain above is recommended for production.</span>
+            </span>
+            <Switch checked={form.auto_domain_sslip_fallback} disabled={!form.auto_domain_enabled} onCheckedChange={(v) => setForm({ ...form, auto_domain_sslip_fallback: v })} />
+          </label>
           <div className="sm:col-span-2 flex justify-end"><Button type="submit" loading={save.isPending}><Save /> Save general settings</Button></div>
         </CardContent>
       </Card>

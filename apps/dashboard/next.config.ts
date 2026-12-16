@@ -20,6 +20,22 @@ const nextConfig: NextConfig = {
   async rewrites() {
     return [
       {
+        source: "/join/:token",
+        destination: `${apiTarget}/api/nodes/join/:token`,
+      },
+      {
+        source: "/install-node.sh",
+        destination: `${apiTarget}/api/nodes/install.sh`,
+      },
+      {
+        source: "/install-agent.sh",
+        destination: `${apiTarget}/api/nodes/install.sh`,
+      },
+      {
+        source: "/api/nodes/:path*",
+        destination: `${apiTarget}/api/nodes/:path*`,
+      },
+      {
         source: "/backend/:path*",
         destination: `${apiTarget}/:path*`,
       },

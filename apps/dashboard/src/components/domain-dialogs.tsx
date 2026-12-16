@@ -4,7 +4,7 @@ import * as React from 'react';
 import Link from 'next/link';
 import { toast } from 'sonner';
 import {
-  AlertTriangle, CheckCircle2, Globe2, Loader2, Plus, RefreshCw, Settings2, ShieldCheck, Trash2,
+  AlertTriangle, CheckCircle2, Cloud, Globe2, Loader2, Lock, Plus, RefreshCw, Settings2, ShieldCheck, Trash2, Unlock,
 } from 'lucide-react';
 import { getErrorMessage } from '@cloud-panel/shared';
 import type { CloudflareAccount, CloudflareZone, Domain, Project } from '@cloud-panel/types';
@@ -509,26 +509,86 @@ function EditDomainDialogContent({
 export function ConnectDomainDialog(props: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  project: { id: string; name: string; port: number; health_path?: string | null };
+  project: { id: string; name: string; port: number; health_path?: string | null; auto_domain_preview?: string | null };
+  initialProtocol?: 'https' | 'http';
   onChanged: () => void;
 }) {
   if (!props.open) return null;
 
-  return <ConnectDomainDialogContent onOpenChange={props.onOpenChange} project={props.project} onChanged={props.onChanged} />;
+  return (
+    <ConnectDomainDialogContent
+      onOpenChange={props.onOpenChange}
+      project={props.project}
+      initialProtocol={props.initialProtocol ?? 'https'}
+      onChanged={props.onChanged}
+    />
+  );
 }
 
 function ConnectDomainDialogContent({
-  onOpenChange, project, onChanged,
+  onOpenChange, project, initialProtocol, onChanged,
 }: {
   onOpenChange: (open: boolean) => void;
-  project: { id: string; name: string; port: number; health_path?: string | null };
+  project: { id: string; name: string; port: number; health_path?: string | null; auto_domain_preview?: string | null };
+  initialProtocol: 'https' | 'http';
   onChanged: () => void;
 }) {
   const [host, setHost] = React.useState('');
+  const [protocolMode, setProtocolMode] = React.useState<'https' | 'http'>(initialProtocol);
+  const [dnsMode, setDnsMode] = React.useState<'manual' | 'cloudflare'>('manual');
+  const [accounts, setAccounts] = React.useState<CloudflareAccount[]>([]);
+  const [accountId, setAccountId] = React.useState('');
+  const [zones, setZones] = React.useState<CloudflareZone[]>([]);
+  const [zoneId, setZoneId] = React.useState('');
+  const [zonesLoading, setZonesLoading] = React.useState(false);
+  const [proxied, setProxied] = React.useState(false);
   const [busy, setBusy] = React.useState<'create' | 'verify' | null>(null);
   const [domain, setDomain] = React.useState<DomainWithExtra | null>(null);
   const [message, setMessage] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    void cloudflareApi.accounts().then((list) => setAccounts(list)).catch(() => undefined);
+  }, []);
+
+  const loadZonesForAccount = async (id: string, hostValue = host) => {
+    setAccountId(id);
+    setZoneId('');
+    setZones([]);
+    if (!id) return;
+    setZonesLoading(true);
+    try {
+      const list = await cloudflareApi.zones(id);
+      setZones(list);
+      const clean = hostValue.trim().toLowerCase();
+      const match = clean ? list.find((z) => clean === z.name || clean.endsWith(`.${z.name}`)) : undefined;
+      if (match) setZoneId(match.id);
+      else if (list.length === 1) setZoneId(list[0].id);
+    } catch (err) {
+      setError(domainErrorText(err));
+    } finally {
+      setZonesLoading(false);
+    }
+  };
+
+  const handleDnsModeChange = async (next: 'manual' | 'cloudflare') => {
+    setDnsMode(next);
+    setError(null);
+    if (next === 'cloudflare' && !accountId) {
+      const active = accounts.find((a) => a.status === 'active');
+      if (active) await loadZonesForAccount(active.id, host);
+    }
+  };
+
+  const handleHostChange = (value: string) => {
+    const lower = value.toLowerCase();
+    setHost(lower);
+    if (dnsMode === 'cloudflare' && zones.length > 0) {
+      const clean = lower.trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+      const match = clean ? zones.find((z) => clean === z.name || clean.endsWith(`.${z.name}`)) : undefined;
+      if (match) setZoneId(match.id);
+    }
+  };
 
   const verify = async (target: DomainWithExtra) => {
     setBusy('verify');
@@ -558,27 +618,35 @@ function ConnectDomainDialogContent({
     const value = host.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
     if (!value) { setError('Enter a domain such as app.example.com'); return; }
     if (!/^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$/.test(value)) { setError('Enter a valid hostname without https:// or path, e.g. app.example.com'); return; }
+    if (dnsMode === 'cloudflare' && (!accountId || !zoneId)) { setError('Select a connected Cloudflare account and zone, or switch to Manual DNS.'); return; }
     setBusy('create');
     setError(null);
     setMessage(null);
     try {
-      const res = await domainsApi.create({
+      const useHttps = protocolMode === 'https';
+      const payload: Record<string, unknown> = {
         project_id: project.id,
         host: value,
         type: value.startsWith('*.') ? 'wildcard' : 'custom',
         target_port: project.port,
-        dns_mode: 'manual',
-        ssl_enabled: true,
-        redirect_https: true,
+        dns_mode: dnsMode,
+        ssl_enabled: useHttps,
+        redirect_https: useHttps,
         websocket: true,
         health_path: project.health_path || null,
-      });
+      };
+      if (dnsMode === 'cloudflare') {
+        payload.cloudflare_account_id = accountId;
+        payload.cloudflare_zone_id = zoneId;
+        payload.proxied = proxied;
+      }
+      const res = await domainsApi.create(payload);
       const created = res.data as DomainWithExtra;
       setDomain(created);
       setMessage(res.message);
       onChanged();
       if (created.verified_at) {
-        toast.success('Domain connected', { description: 'Routing is active and your HTTPS certificate is being requested.' });
+        toast.success('Domain connected', { description: created.ssl_enabled ? 'Routing is active and your HTTPS certificate is being requested.' : 'HTTP routing is active (ready for Cloudflare or reverse proxy).' });
       } else {
         toast.info('Domain saved', { description: 'Point its DNS record at this server, then verify again.' });
       }
@@ -590,28 +658,101 @@ function ConnectDomainDialogContent({
     }
   };
 
+  const activeAccounts = accounts.filter((a) => a.status === 'active');
   const propagation = domain?.propagation;
   const target = propagation?.expected || domain?.dns_target_resolved || (domain?.dns_target ?? '') || 'your server public IP';
 
   return (
     <Dialog open onOpenChange={onOpenChange}>
-      <DialogContent size="md">
+      <DialogContent size="lg">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2"><Globe2 className="size-4 text-primary" /> Connect a domain</DialogTitle>
-          <DialogDescription>Make <span className="font-medium text-foreground">{project.name}</span> public with automatic Let&apos;s Encrypt HTTPS. Point the domain&apos;s DNS A record at this server; if it already resolves here, routing activates immediately.</DialogDescription>
+          <DialogDescription>Route a custom or Cloudflare domain to <span className="font-medium text-foreground">{project.name}</span> over automatic HTTPS or plaintext HTTP.</DialogDescription>
         </DialogHeader>
         <DialogBody className="space-y-4">
           {!domain ? (
             <>
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={() => setProtocolMode('https')}
+                  className={`flex items-start gap-3 rounded-xl border p-3.5 text-left transition-all ${protocolMode === 'https' ? 'border-primary bg-primary/[0.06] ring-1 ring-primary/30' : 'border-border bg-surface-2/30 hover:border-border-strong'}`}
+                >
+                  <span className={`mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg ${protocolMode === 'https' ? 'bg-primary/15 text-primary' : 'bg-surface-2 text-muted-foreground'}`}><Lock className="size-4" /></span>
+                  <span>
+                    <span className="flex items-center gap-1.5 text-[13px] font-semibold text-foreground">HTTPS (Auto SSL) <Badge variant="success" className="px-1.5 py-0 text-[10px]">Recommended</Badge></span>
+                    <span className="mt-0.5 block text-[11.5px] leading-snug text-muted-foreground">Traefik issues a free Let&apos;s Encrypt certificate and redirects HTTP → HTTPS. Best for direct domains and Cloudflare Full (Strict).</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setProtocolMode('http')}
+                  className={`flex items-start gap-3 rounded-xl border p-3.5 text-left transition-all ${protocolMode === 'http' ? 'border-primary bg-primary/[0.06] ring-1 ring-primary/30' : 'border-border bg-surface-2/30 hover:border-border-strong'}`}
+                >
+                  <span className={`mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg ${protocolMode === 'http' ? 'bg-primary/15 text-primary' : 'bg-surface-2 text-muted-foreground'}`}><Unlock className="size-4" /></span>
+                  <span>
+                    <span className="block text-[13px] font-semibold text-foreground">HTTP only (Cloudflare / Proxy)</span>
+                    <span className="mt-0.5 block text-[11.5px] leading-snug text-muted-foreground">Serves HTTP on port 80 with no HTTPS redirect loop. Ideal for Cloudflare Flexible SSL, Cloudflare Tunnel, or external proxies.</span>
+                  </span>
+                </button>
+              </div>
+
               <Field label="Domain or subdomain" htmlFor="connect-domain" required hint="Examples: app.example.com, shop.example.com or www.example.com. No https:// or path.">
-                <Input id="connect-domain" className="h-10 font-mono text-[13px]" placeholder="app.example.com" value={host} onChange={(e) => setHost(e.target.value.toLowerCase())} autoFocus />
+                <Input id="connect-domain" className="h-10 font-mono text-[13px]" placeholder="app.example.com" value={host} onChange={(e) => handleHostChange(e.target.value)} autoFocus />
               </Field>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="DNS setup" htmlFor="connect-dns-mode" className="sm:col-span-2">
+                  <NativeSelect id="connect-dns-mode" value={dnsMode} onChange={(e) => void handleDnsModeChange(e.target.value as 'manual' | 'cloudflare')}>
+                    <option value="manual">Manual DNS — point an A/CNAME record at this server</option>
+                    <option value="cloudflare">Cloudflare API — create DNS records automatically {activeAccounts.length > 0 ? `(${activeAccounts.length} connected)` : '(connect in Domains → Cloudflare)'}</option>
+                  </NativeSelect>
+                </Field>
+                {dnsMode === 'cloudflare' ? (
+                  activeAccounts.length > 0 ? (
+                    <>
+                      <Field label="Cloudflare account" htmlFor="connect-cf-account" required>
+                        <NativeSelect id="connect-cf-account" value={accountId} onChange={(e) => void loadZonesForAccount(e.target.value)}>
+                          <option value="">Select account…</option>
+                          {activeAccounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                        </NativeSelect>
+                      </Field>
+                      <Field label="Cloudflare zone" htmlFor="connect-cf-zone" required>
+                        <NativeSelect id="connect-cf-zone" value={zoneId} onChange={(e) => setZoneId(e.target.value)} disabled={!accountId || zonesLoading}>
+                          <option value="">{zonesLoading ? 'Loading zones…' : 'Select zone…'}</option>
+                          {zones.map((z) => <option key={z.id} value={z.id}>{z.name}</option>)}
+                        </NativeSelect>
+                      </Field>
+                      <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface-2/40 p-3 sm:col-span-2">
+                        <span>
+                          <span className="flex items-center gap-1.5 text-[13px] font-medium"><Cloud className="size-3.5 text-warning" /> Proxy through Cloudflare (Orange cloud)</span>
+                          <span className="block text-[11.5px] text-muted-foreground">
+                            {protocolMode === 'http'
+                              ? 'HTTP origin mode selected — set Cloudflare SSL/TLS to Flexible, or switch to HTTPS mode for Full (Strict).'
+                              : 'HTTPS origin mode selected — set Cloudflare SSL/TLS to Full (Strict) once the certificate is issued.'}
+                          </span>
+                        </span>
+                        <Switch checked={proxied} onCheckedChange={setProxied} />
+                      </label>
+                    </>
+                  ) : (
+                    <div className="rounded-xl border border-warning/25 bg-warning/[0.06] px-3.5 py-3 text-xs leading-relaxed text-warning sm:col-span-2">
+                      No active Cloudflare API account connected yet. Add a scoped API token under <Link href="/domains" className="font-medium underline">Domains → Cloudflare DNS</Link>, or use Manual DNS.
+                    </div>
+                  )
+                ) : null}
+              </div>
+
               <div className="rounded-xl border border-border bg-surface-2/40 p-3.5 text-xs leading-relaxed text-muted-foreground">
                 <p className="flex items-center gap-1.5 font-medium text-foreground"><ShieldCheck className="size-3.5 text-success" /> What happens automatically</p>
                 <ul className="mt-1.5 space-y-1">
-                  <li>• A Traefik vhost routes the domain to container port <span className="font-mono text-foreground">{project.port}</span>.</li>
-                  <li>• HTTP is redirected to HTTPS and Let&apos;s Encrypt issues the certificate.</li>
-                  <li>• WebSockets are supported and you can edit the vhost later (redirects, path prefix, custom headers).</li>
+                  <li>• Traefik routes <span className="font-mono text-foreground">{protocolMode}://{host || 'your-domain.com'}</span> to container port <span className="font-mono text-foreground">{project.port}</span>.</li>
+                  {protocolMode === 'https' ? (
+                    <li>• HTTP redirects to HTTPS and Let&apos;s Encrypt issues the TLS certificate automatically.</li>
+                  ) : (
+                    <li>• Served over HTTP (port 80) with redirect-to-HTTPS disabled so Cloudflare Flexible / reverse proxies never hit a redirect loop.</li>
+                  )}
+                  <li>• WebSockets are enabled and you can edit headers, rate limits, Basic Auth, or Custom SSL later.</li>
                 </ul>
               </div>
               {error ? <div className="flex items-start gap-2.5 rounded-xl border border-danger/25 bg-danger/[0.06] px-3.5 py-3 text-[13px] leading-relaxed text-danger"><AlertTriangle className="mt-0.5 size-4 shrink-0" /><span>{error}</span></div> : null}
@@ -622,16 +763,16 @@ function ConnectDomainDialogContent({
                 <CheckCircle2 className="mt-0.5 size-5 shrink-0 text-success" />
                 <div className="min-w-0">
                   <p className="text-[13.5px] font-medium text-foreground">Domain connected</p>
-                  <p className="mt-0.5 break-all font-mono text-xs text-foreground/80">{domain.host}</p>
-                  <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">{message || 'Routing is active. Your HTTPS certificate is requested automatically and activates once issued.'}</p>
+                  <p className="mt-0.5 break-all font-mono text-xs text-foreground/80">{domain.ssl_enabled ? 'https' : 'http'}://{domain.host}</p>
+                  <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">{message || (domain.ssl_enabled ? 'Routing is active. Your HTTPS certificate is requested automatically and activates once issued.' : 'HTTP routing is active and ready for Cloudflare or direct traffic.')}</p>
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 {certBadge(domain)}
-                {domain.ssl_enabled ? <span className="text-muted-foreground">Certificate status updates automatically as soon as Let&apos;s Encrypt finishes.</span> : null}
+                {domain.ssl_enabled ? <span className="text-muted-foreground">Certificate status updates automatically as soon as Let&apos;s Encrypt finishes.</span> : <span className="text-muted-foreground">HTTP-only origin (no HTTPS redirect loop).</span>}
               </div>
               <div className="rounded-xl border border-border bg-surface-2/40 p-3.5 text-xs leading-relaxed text-muted-foreground">
-                Want to tweak the vhost? Use <span className="font-medium text-foreground">Edit vhost</span> on the Domains page to change the port, redirects, path prefix, headers or HTTPS.
+                Want to tweak the vhost? Use <span className="font-medium text-foreground">Edit vhost</span> on the Domains page to change the port, redirects, path prefix, headers, Custom SSL, or HTTPS mode.
               </div>
             </div>
           ) : (
@@ -667,7 +808,9 @@ function ConnectDomainDialogContent({
           {!domain ? (
             <>
               <Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
-              <Button loading={busy !== null} disabled={!host.trim()} onClick={() => void connect()}><Globe2 /> Connect &amp; enable HTTPS</Button>
+              <Button loading={busy !== null} disabled={!host.trim() || (dnsMode === 'cloudflare' && (!accountId || !zoneId))} onClick={() => void connect()}>
+                {protocolMode === 'https' ? <><Lock /> Connect &amp; enable HTTPS</> : <><Globe2 /> Connect over HTTP</>}
+              </Button>
             </>
           ) : domain.verified_at ? (
             <>

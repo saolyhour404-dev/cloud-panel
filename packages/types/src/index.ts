@@ -89,8 +89,12 @@ export type Project = {
   working_directory: string | null;
   port: number;
   host_port: number | null;
+  expose_host_port?: boolean;
   public_host?: string | null;
   direct_url?: string | null;
+  auto_domain?: boolean;
+  auto_domain_preview?: string | null;
+  auto_domain_source?: 'default_domain' | 'sslip' | null;
   health_path: string | null;
   health_check_grace_seconds: number;
   auto_deploy: boolean;
@@ -871,6 +875,8 @@ export type ServerSettings = {
   panel_name: string;
   panel_url: string;
   default_domain: string | null;
+  auto_domain_enabled?: boolean;
+  auto_domain_sslip_fallback?: boolean;
   internal_domain: string | null;
   default_dns_target: string | null;
   alert_webhook_url?: string | null;

@@ -15,11 +15,16 @@ class Project extends Model
     protected $fillable = [
         'name', 'slug', 'description', 'type', 'runtime', 'runtime_version', 'deployment_method',
         'repo_url', 'repo_branch', 'image', 'source_token', 'registry_password', 'source_archive_path', 'build_config', 'start_command',
-        'working_directory', 'port', 'host_port', 'health_path', 'health_check_grace_seconds', 'cpu_limit',
+        'working_directory', 'port', 'host_port', 'expose_host_port', 'health_path', 'health_check_grace_seconds', 'cpu_limit',
         'memory_limit_mb', 'storage_limit_mb', 'status', 'desired_state', 'node_id', 'active_deployment_id',
-        'compose_service', 'compose_directory', 'auto_deploy', 'webhook_secret', 'backup_schedule',
+        'compose_service', 'compose_directory', 'auto_deploy', 'auto_domain', 'webhook_secret', 'backup_schedule',
         'backup_retention_days', 'detected_meta', 'addons',
         'sftp_username', 'sftp_password', 'sftp_port', 'sftp_container_name',
+    ];
+
+    protected $attributes = [
+        'expose_host_port' => true,
+        'auto_domain' => true,
     ];
 
     protected $hidden = ['source_token', 'webhook_secret', 'registry_password', 'compose_directory', 'sftp_password'];
@@ -37,11 +42,13 @@ class Project extends Model
             'cpu_limit' => 'float',
             'port' => 'integer',
             'host_port' => 'integer',
+            'expose_host_port' => 'boolean',
             'sftp_port' => 'integer',
             'health_check_grace_seconds' => 'integer',
             'memory_limit_mb' => 'integer',
             'storage_limit_mb' => 'integer',
             'auto_deploy' => 'boolean',
+            'auto_domain' => 'boolean',
         ];
     }
 

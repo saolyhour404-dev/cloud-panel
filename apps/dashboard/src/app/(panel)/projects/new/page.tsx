@@ -8,9 +8,10 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { ArrowLeft, ArrowRight, Check, ChevronDown, Code2, Cpu, FileArchive, GitBranch, Globe2, Layers, Plus, Puzzle, Rocket, Server, Settings2, Sparkles, Trash2, UploadCloud } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, ChevronDown, Code2, Cpu, FileArchive, GitBranch, Globe2, Layers, Lock, Plus, Puzzle, Rocket, Server, Settings2, Sparkles, Trash2, Unlock, UploadCloud } from 'lucide-react';
 import { cn, DEPLOYMENT_METHODS, getErrorMessage } from '@cloud-panel/shared';
 import { addonsApi, ApiError, domainsApi, nodesApi, projectsApi, templatesApi } from '@/lib/api';
+import { useAuth } from '@/components/providers';
 import { AddonPicker, addonLabel, addonsSupportedFor } from '@/components/addon-picker';
 import { PageHeader, RuntimeMark } from '@/components/shared';
 import { Button } from '@/components/ui/button';
@@ -39,6 +40,7 @@ const schema = z.object({
   working_directory: z.string().optional(),
   port: z.coerce.number().int().min(1, 'Port is required').max(65535),
   host_port: z.string().regex(/^\d*$/, 'Enter a port number').refine((v) => v === '' || (Number(v) >= 1024 && Number(v) <= 65535), 'Port must be between 1024 and 65535').optional(),
+  expose_host_port: z.boolean().optional(),
   health_path: z.string().optional(),
   health_check_grace_seconds: z.coerce.number().int().min(10).max(600),
   cpu_limit: z.coerce.number().min(0.1).max(64),
@@ -57,6 +59,8 @@ const schema = z.object({
   registry_username: z.string().optional(),
   registry_password: z.string().optional(),
   domain: z.string().optional(),
+  domain_protocol: z.enum(['https', 'http']).optional(),
+  auto_domain: z.boolean().optional(),
   deploy_now: z.boolean().optional(),
   addons: z.array(z.string()),
   environment_variables: z.array(z.object({ key: z.string(), value: z.string(), is_secret: z.boolean() })),
@@ -106,6 +110,7 @@ const STEPS = [
 
 export default function NewProjectPage() {
   const router = useRouter();
+  const { settings } = useAuth();
   const [step, setStep] = React.useState(1);
   const [zipFile, setZipFile] = React.useState<File | null>(null);
   const [zipDragging, setZipDragging] = React.useState(false);
@@ -128,10 +133,10 @@ export default function NewProjectPage() {
     defaultValues: {
       name: '', description: '', type: 'application', runtime: 'auto', runtime_version: '', deployment_method: 'github',
       repo_url: '', repo_branch: 'main', source_token: '', image: '', dockerfile_path: 'Dockerfile', compose_file: 'docker-compose.yml', service_name: '',
-      build_command: '', output_directory: '', package_manager: 'npm', start_command: '', working_directory: '', port: 3000, host_port: '', health_path: '/',
+      build_command: '', output_directory: '', package_manager: 'npm', start_command: '', working_directory: '', port: 3000, host_port: '', expose_host_port: true, health_path: '/',
       health_check_grace_seconds: 60, cpu_limit: 1, memory_limit_mb: 512, storage_limit_mb: 1024, node_id: '', auto_deploy: false,
       backup_schedule: '', backup_retention_days: 14, no_cache: false, migrations: false, queue_worker: false, scheduler: false, spa_fallback: false,
-      registry_server: 'https://index.docker.io/v1/', registry_username: '', registry_password: '', domain: '', deploy_now: true, addons: [], environment_variables: [],
+      registry_server: 'https://index.docker.io/v1/', registry_username: '', registry_password: '', domain: '', domain_protocol: 'https', auto_domain: true, deploy_now: true, addons: [], environment_variables: [],
     },
   });
   const { register, handleSubmit, watch, setValue, trigger, control, formState: { errors } } = form;
@@ -239,6 +244,9 @@ export default function NewProjectPage() {
         setValue('cpu_limit', 0.5);
         setValue('memory_limit_mb', 256);
         setValue('storage_limit_mb', 512);
+        setValue('auto_domain', false);
+      } else {
+        setValue('auto_domain', true);
       }
     } else {
       // Auto-detect: reset to the neutral application defaults so a previously
@@ -349,7 +357,8 @@ export default function NewProjectPage() {
       start_command: data.start_command || null,
       working_directory: data.working_directory || null,
       port: data.port,
-      host_port: data.host_port ? Number(data.host_port) : null,
+      expose_host_port: data.expose_host_port !== false,
+      host_port: data.expose_host_port !== false && data.host_port ? Number(data.host_port) : null,
       health_path: data.health_path ?? '',
       health_check_grace_seconds: data.health_check_grace_seconds,
       cpu_limit: data.cpu_limit,
@@ -357,6 +366,7 @@ export default function NewProjectPage() {
       storage_limit_mb: data.storage_limit_mb,
       node_id: data.node_id || null,
       auto_deploy: Boolean(data.auto_deploy),
+      auto_domain: data.auto_domain !== false,
       backup_schedule: data.backup_schedule || null,
       backup_retention_days: data.backup_retention_days,
       addons: addonsSupported ? (data.addons ?? []) : [],
@@ -377,14 +387,15 @@ export default function NewProjectPage() {
 
       if (domainHost) {
         try {
+          const useHttps = (data.domain_protocol ?? 'https') === 'https';
           await domainsApi.create({
             project_id: created.id,
             host: domainHost,
             type: domainHost.startsWith('*.') ? 'wildcard' : 'custom',
             target_port: data.port,
             dns_mode: 'manual',
-            ssl_enabled: true,
-            redirect_https: true,
+            ssl_enabled: useHttps,
+            redirect_https: useHttps,
             websocket: true,
             health_path: data.health_path || null,
           });
@@ -728,7 +739,14 @@ export default function NewProjectPage() {
                     ) : null}
 
                     <Field label="Container port" htmlFor="port" required error={errors.port?.message} hint="The port your app listens on inside the container. Traefik routes domains to it."><Input id="port" type="number" {...register('port')} /></Field>
-                    <Field label="Public HTTP port (optional)" htmlFor="host_port" error={errors.host_port?.message} hint="Direct access on http://<vps-ip>:<port>. Leave empty to auto-assign a random free port; enter any port from 1024 to 65535 to customise."><Input id="host_port" type="number" min={1024} max={65535} placeholder="Auto (random 10000-19999)" {...register('host_port')} /></Field>
+                    <Field label="Public HTTP port (optional)" htmlFor="host_port" error={errors.host_port?.message} hint={values.expose_host_port !== false ? 'Direct access on http://<vps-ip>:<port>. Leave empty to auto-assign a random free port.' : 'Direct host port is disabled — traffic is routed only through Traefik domains.'}><Input id="host_port" type="number" min={1024} max={65535} disabled={values.expose_host_port === false} placeholder={values.expose_host_port !== false ? 'Auto (random 10000-19999)' : 'Closed (Traefik only)'} {...register('host_port')} /></Field>
+                    <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface/50 p-3.5 sm:col-span-2">
+                      <span>
+                        <span className="block text-[13px] font-medium">Expose direct public HTTP port</span>
+                        <span className="block text-xs text-muted-foreground">Publishes <code className="font-mono text-[11px]">http://&lt;vps-ip&gt;:&lt;port&gt;</code> for quick testing or Cloudflare Tunnel. Turn off to allow traffic only through Traefik domains.</span>
+                      </span>
+                      <Switch checked={values.expose_host_port !== false} onCheckedChange={(v) => setValue('expose_host_port', v)} />
+                    </label>
                     <Field label="Health check path" htmlFor="health_path" error={errors.health_path?.message} hint="HTTP path checked from inside the container. Leave empty for Telegram/Discord bots and background workers that do not listen on HTTP."><Input id="health_path" placeholder="/ (leave empty for bots/workers)" {...register('health_path')} /></Field>
                     <Field label="Health check grace period (seconds)" htmlFor="grace" error={errors.health_check_grace_seconds?.message} hint="How long to wait for the app to become healthy before failing the deployment."><Input id="grace" type="number" {...register('health_check_grace_seconds')} /></Field>
                     <Field label="Working directory" htmlFor="working_directory" error={errors.working_directory?.message} hint="Optional absolute path inside the container, e.g. /app."><Input id="working_directory" placeholder="/app" {...register('working_directory')} /></Field>
@@ -821,9 +839,47 @@ export default function NewProjectPage() {
                     <CardDescription>Make the app reachable on the internet with automatic Let&apos;s Encrypt HTTPS.</CardDescription>
                   </CardHeader>
                   <CardContent className="grid gap-4 sm:grid-cols-2">
-                    <Field label="Domain (optional)" htmlFor="domain" hint="Point its DNS A record at this server. Routing and a trusted HTTPS certificate are set up automatically; you can also connect a domain later from the project page." className="sm:col-span-2">
+                    <Field label="Custom domain (optional)" htmlFor="domain" hint="Leave empty to use an auto-generated HTTPS domain on deploy, or enter your own domain / Cloudflare hostname." className="sm:col-span-2">
                       <Input id="domain" className="font-mono text-[12.5px]" placeholder="app.example.com" {...register('domain')} />
                     </Field>
+                    {values.domain?.trim() ? (
+                      <div className="grid gap-2.5 sm:col-span-2 sm:grid-cols-2">
+                        <button
+                          type="button"
+                          onClick={() => setValue('domain_protocol', 'https')}
+                          className={cn('flex items-start gap-2.5 rounded-xl border p-3 text-left transition-all', (values.domain_protocol ?? 'https') === 'https' ? 'border-primary bg-primary/[0.06]' : 'border-border bg-surface/50 hover:border-border-strong')}
+                        >
+                          <Lock className="mt-0.5 size-4 shrink-0 text-success" />
+                          <span>
+                            <span className="block text-xs font-semibold">HTTPS (Auto SSL)</span>
+                            <span className="block text-[11px] text-muted-foreground">Let&apos;s Encrypt + HTTPS redirect. Best for direct domains &amp; Cloudflare Full (Strict).</span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setValue('domain_protocol', 'http')}
+                          className={cn('flex items-start gap-2.5 rounded-xl border p-3 text-left transition-all', values.domain_protocol === 'http' ? 'border-primary bg-primary/[0.06]' : 'border-border bg-surface/50 hover:border-border-strong')}
+                        >
+                          <Unlock className="mt-0.5 size-4 shrink-0 text-warning" />
+                          <span>
+                            <span className="block text-xs font-semibold">HTTP only (Cloudflare / Proxy)</span>
+                            <span className="block text-[11px] text-muted-foreground">No HTTPS redirect loop. Use for Cloudflare Flexible SSL or external reverse proxy.</span>
+                          </span>
+                        </button>
+                      </div>
+                    ) : !isBotPreset ? (
+                      <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface-2/40 p-3.5 sm:col-span-2">
+                        <span>
+                          <span className="block text-[13px] font-medium">Auto-generate HTTPS domain on deploy</span>
+                          <span className="block text-xs leading-relaxed text-muted-foreground">
+                            {settings?.default_domain
+                              ? <>Creates <code className="font-mono text-[11px]">https://&lt;slug&gt;.{settings.default_domain}</code> automatically with Let&apos;s Encrypt SSL when deployment completes.</>
+                              : <>Creates an automatic <code className="font-mono text-[11px]">https://&lt;slug&gt;.&lt;ip&gt;.sslip.io</code> domain (or uses your Settings default domain) when deployment completes.</>}
+                          </span>
+                        </span>
+                        <Switch checked={values.auto_domain !== false} onCheckedChange={(v) => setValue('auto_domain', v)} />
+                      </label>
+                    ) : null}
                     <label className="flex items-start gap-3 rounded-xl border border-border bg-surface-2/40 p-3.5 sm:col-span-2">
                       <input type="checkbox" className="mt-0.5 size-4 accent-[var(--primary)]" {...register('deploy_now')} />
                       <span>
@@ -875,7 +931,7 @@ export default function NewProjectPage() {
               <CardContent className="space-y-3 p-5 pt-5 text-[13px]">
                 <div className="flex justify-between gap-3"><span className="text-muted-foreground">Runtime</span><span className="text-right font-medium">{values.runtime === 'auto' ? 'Auto-detect' : selectedTemplate?.name || values.runtime}{values.runtime_version ? ` ${values.runtime_version}` : ''}</span></div>
                 <div className="flex justify-between gap-3"><span className="text-muted-foreground">Container port</span><span className="font-mono">{values.port || '—'}</span></div>
-                <div className="flex justify-between gap-3"><span className="text-muted-foreground">Direct URL</span><span className="font-mono text-[11.5px]">http://{nodes.find((n) => n.id === values.node_id)?.labels?.public_ip || 'your-vps-ip'}:{values.host_port || 'auto'}</span></div>
+                <div className="flex justify-between gap-3"><span className="text-muted-foreground">Direct URL</span><span className="font-mono text-[11.5px]">{values.expose_host_port !== false ? `http://${nodes.find((n) => n.id === values.node_id)?.labels?.public_ip || 'your-vps-ip'}:${values.host_port || 'auto'}` : 'Closed (Traefik only)'}</span></div>
                 <div className="flex justify-between gap-3"><span className="text-muted-foreground">Resources</span><span className="text-right font-medium">{values.cpu_limit} vCPU · {values.memory_limit_mb} MB</span></div>
                 <div className="flex justify-between gap-3"><span className="text-muted-foreground">Health check</span><span className="text-right font-mono">{values.health_path ? values.health_path : isBotPreset ? 'Process stability' : 'Process stability (no HTTP)'}</span></div>
                 {selectedAddons.length > 0 ? <div className="flex justify-between gap-3"><span className="shrink-0 text-muted-foreground">Add-ons</span><span className="text-right font-medium">{selectedAddons.map((addonId) => addonLabel(addonCatalog, addonId)).join(', ')}</span></div> : null}

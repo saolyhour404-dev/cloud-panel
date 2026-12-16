@@ -88,6 +88,9 @@ class DomainController extends Controller
             throw ValidationException::withMessages(['dns_target' => ['A DNS target (origin IP or hostname) is required for Cloudflare DNS records.']]);
         }
 
+        $sslEnabled = $isInternal ? false : (bool) ($data['ssl_enabled'] ?? true);
+        $redirectHttps = $sslEnabled ? (bool) ($data['redirect_https'] ?? true) : false;
+
         $domain = Domain::create([
             'project_id' => $project->id,
             'host' => $host,
@@ -95,8 +98,8 @@ class DomainController extends Controller
             'target_port' => $data['target_port'] ?? $project->port,
             'protocol' => $data['protocol'] ?? 'http',
             'redirect_to' => $data['redirect_to'] ?? null,
-            'redirect_https' => $data['redirect_https'] ?? true,
-            'ssl_enabled' => $isInternal ? false : (bool) ($data['ssl_enabled'] ?? true),
+            'redirect_https' => $redirectHttps,
+            'ssl_enabled' => $sslEnabled,
             'path_prefix' => $data['path_prefix'] ?? null,
             'custom_headers' => $data['custom_headers'] ?? [],
             'websocket' => $data['websocket'] ?? true,
@@ -190,6 +193,9 @@ class DomainController extends Controller
         $willHaveBasicAuthUsers = ! empty($data['basic_auth_users'] ?? $domain->basic_auth_users);
         if ($willEnableBasicAuth && ! $willHaveBasicAuthUsers) {
             throw ValidationException::withMessages(['basic_auth_password' => ['Set a Basic Auth username and password before enabling Basic Auth.']]);
+        }
+        if (array_key_exists('ssl_enabled', $data) && ! $data['ssl_enabled']) {
+            $data['redirect_https'] = false;
         }
         $domain->update($data);
         if ((bool) $domain->ssl_enabled !== $sslBefore) {
@@ -454,6 +460,30 @@ class DomainController extends Controller
             'data' => $this->detail($domain->fresh()),
             'message' => "Custom SSL certificate validated and saved (Issuer: {$issuerCn}).",
         ]);
+    }
+
+    public function autoProvision(Request $request, Project $project): JsonResponse
+    {
+        $data = $request->validate([
+            'protocol' => ['sometimes', Rule::in(['https', 'http'])],
+        ]);
+        $protocol = (string) ($data['protocol'] ?? 'https');
+        $domain = $this->domains->provisionAutoDomain($project->load('node'), $project->node, true, $protocol, true);
+        if (! $domain) {
+            throw ValidationException::withMessages([
+                'domain' => ['Cannot generate an automatic domain yet. Set a Public default domain in Settings, or configure a public IPv4 on the node / default DNS target for sslip.io fallback.'],
+            ]);
+        }
+
+        $scheme = $domain->ssl_enabled ? 'https' : 'http';
+        $message = $domain->ssl_enabled
+            ? "Auto HTTPS domain {$scheme}://{$domain->host} created. Routing is being applied and Let's Encrypt SSL will issue automatically."
+            : "Auto HTTP domain {$scheme}://{$domain->host} created for direct HTTP / Cloudflare origin routing.";
+
+        return response()->json([
+            'data' => $this->detail($domain),
+            'message' => $message,
+        ], 201);
     }
 
     public function createWwwRedirect(Domain $domain): JsonResponse

@@ -19,7 +19,10 @@ COPY --from=vendor /app /var/www/html
 COPY infrastructure/docker/api-nginx.conf /etc/nginx/http.d/default.conf
 COPY infrastructure/docker/api-entrypoint.sh /usr/local/bin/api-entrypoint
 COPY infrastructure/docker/php.ini /usr/local/etc/php/conf.d/zz-panel.ini
-RUN sed -i 's/\r$//' /usr/local/bin/api-entrypoint /etc/nginx/http.d/default.conf /usr/local/etc/php/conf.d/zz-panel.ini \
+COPY install-node.sh /var/www/html/resources/scripts/install-node.sh
+COPY apps/agent/Dockerfile apps/agent/package.json apps/agent/tsconfig.json apps/agent/.dockerignore /var/www/html/resources/agent-src/
+COPY apps/agent/src /var/www/html/resources/agent-src/src
+RUN sed -i 's/\r$//' /usr/local/bin/api-entrypoint /etc/nginx/http.d/default.conf /usr/local/etc/php/conf.d/zz-panel.ini /var/www/html/resources/scripts/install-node.sh \
     && chmod +x /usr/local/bin/api-entrypoint \
     && mkdir -p storage/app/backups storage/app/workspaces storage/app/sources storage/app/tmp storage/framework/cache storage/framework/sessions storage/framework/views storage/logs bootstrap/cache \
     && rm -f bootstrap/cache/*.php \

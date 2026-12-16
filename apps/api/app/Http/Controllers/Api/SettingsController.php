@@ -31,6 +31,8 @@ class SettingsController extends Controller
             'panel_name' => ['sometimes', 'string', 'min:2', 'max:80'],
             'panel_url' => ['sometimes', 'url:http,https', 'max:255'],
             'default_domain' => ['sometimes', 'nullable', 'string', 'max:253', 'regex:/^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$/'],
+            'auto_domain_enabled' => ['sometimes', 'boolean'],
+            'auto_domain_sslip_fallback' => ['sometimes', 'boolean'],
             'internal_domain' => ['sometimes', 'nullable', 'string', 'max:253', 'regex:/^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$/'],
             'acme_email' => ['sometimes', 'nullable', 'email', 'max:255'],
             'traefik_network' => ['sometimes', 'string', 'max:60', 'regex:/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/'],

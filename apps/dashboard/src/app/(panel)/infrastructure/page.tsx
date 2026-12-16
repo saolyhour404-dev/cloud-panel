@@ -57,7 +57,7 @@ export default function InfrastructurePage() {
   const healthy = nodes.filter((n) => n.status === 'online' && !n.maintenance_mode).length;
   const totalCpu = nodes.reduce((s, n) => s + (n.cpu_cores || 0), 0);
   const totalMem = nodes.reduce((s, n) => s + (n.memory_total_mb || 0), 0);
-  const installCommand = `curl -fsSL ${panelUrl.replace(/\/$/, '')}/install-agent.sh | sudo bash -s -- \\\n  --agent-url http://<private-node-ip>:9090 \\\n  --token "$(openssl rand -hex 32)"`;
+  const installCommand = `curl -fsSL ${panelUrl.replace(/\/$/, '')}/join/<token-from-nodes-page> | sudo bash`;
 
   return (
     <div className="space-y-5">
@@ -90,12 +90,12 @@ export default function InfrastructurePage() {
           <CardHeader><CardTitle className="flex items-center gap-2"><Terminal className="size-4 text-primary" /> Install a node agent</CardTitle><CardDescription>Ubuntu LTS with Docker Engine and Docker Compose. The agent needs the Docker socket and host metrics, so it runs only on your private network.</CardDescription></CardHeader>
           <CardContent className="space-y-3">
             <ol className="space-y-1.5 text-[12.5px] leading-relaxed text-muted-foreground">
-              <li><span className="font-medium text-foreground">1.</span> Prepare the VPS with Docker Engine, Compose plugin and a firewall that exposes only the game/application ports and your private agent port.</li>
-              <li><span className="font-medium text-foreground">2.</span> Run the installer below on the VPS. It builds the agent container with <code className="font-mono">zip</code>, <code className="font-mono">unzip</code> and the Docker CLI, creates a persistent state directory and starts the agent under a systemd unit.</li>
-              <li><span className="font-medium text-foreground">3.</span> Add the node in Cloud Panel with the same agent URL and token, and assign roles (web, game, database, general).</li>
+              <li><span className="font-medium text-foreground">1.</span> Run the one-command installer below on a fresh Ubuntu/Debian VPS — it installs Docker Engine, Traefik, UFW firewall, and builds the agent with a randomly generated 64-char token.</li>
+              <li><span className="font-medium text-foreground">2.</span> For automatic registration directly into Cloud Panel, open <Link href="/nodes" className="font-medium text-primary underline underline-offset-2">Nodes → One-Command Install</Link> to generate a single-use join command.</li>
+              <li><span className="font-medium text-foreground">3.</span> When setup completes, every connection detail (Agent URL, random token, Public IP, and copy-pasteable JSON) is printed and saved to <code className="font-mono">/opt/cloud-panel-node/connection-info.json</code>.</li>
             </ol>
             <div className="rounded-xl border border-border bg-[#07080d] p-4"><div className="mb-2 flex items-center justify-between"><span className="text-[11px] font-medium uppercase tracking-wider text-slate-500">On the VPS</span><CopyButton value={installCommand.replace(/\\\n\s*/g, ' ')} label="Copy" size="sm" className="h-7 text-slate-400 hover:bg-white/[0.06] hover:text-slate-100" /></div><pre className="whitespace-pre-wrap break-all font-mono text-[11.5px] leading-relaxed text-slate-300">{installCommand}</pre></div>
-            <p className="text-[11.5px] leading-relaxed text-muted-foreground">The installer script lives in <code className="font-mono">infrastructure/cloud-init/install-agent.sh</code>. See the VPS Preparation guide in <code className="font-mono">docs/</code> for firewall, TLS and private networking recommendations.</p>
+            <p className="text-[11.5px] leading-relaxed text-muted-foreground">The installer script lives in <code className="font-mono">install-node.sh</code> and is served automatically at <code className="font-mono">/install-node.sh</code>. See <code className="font-mono">docs/vps-preparation.md</code> for firewall and VPN recommendations.</p>
           </CardContent>
         </Card>
       </div>

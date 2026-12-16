@@ -14,6 +14,7 @@ use App\Services\AddonService;
 use App\Services\Agent\AgentClient;
 use App\Services\Agent\AgentException;
 use App\Services\DeploymentService;
+use App\Services\DomainService;
 use App\Services\ProjectLifecycleService;
 use App\Services\ProjectPortService;
 use App\Services\ProjectSftpService;
@@ -39,6 +40,7 @@ class ProjectController extends Controller
         private readonly SourceManager $sources,
         private readonly ProjectSftpService $sftp,
         private readonly ProjectPortService $ports,
+        private readonly DomainService $domains,
     ) {}
 
     public function index(Request $request): JsonResponse
@@ -112,7 +114,13 @@ class ProjectController extends Controller
                 throw ValidationException::withMessages(['node_id' => ['The selected node is not online or is in maintenance mode.']]);
             }
         }
-        $hostPort = $this->resolveHostPort($data['host_port'] ?? null, $node, null);
+        $exposeHostPort = array_key_exists('expose_host_port', $data) ? (bool) $data['expose_host_port'] : true;
+        $autoDomain = array_key_exists('auto_domain', $data)
+            ? (bool) $data['auto_domain']
+            : ! ($template && ! empty($template->config['process_only']));
+        $hostPort = $exposeHostPort
+            ? $this->resolveHostPort($data['host_port'] ?? null, $node, null)
+            : (isset($data['host_port']) && $data['host_port'] !== '' ? (int) $data['host_port'] : null);
 
         $project = Project::create([
             'name' => trim($data['name']),
@@ -133,6 +141,7 @@ class ProjectController extends Controller
             'working_directory' => $data['working_directory'] ?? null,
             'port' => (int) $port,
             'host_port' => $hostPort,
+            'expose_host_port' => $exposeHostPort,
             'health_path' => $healthPath === '' ? null : $healthPath,
             'health_check_grace_seconds' => $data['health_check_grace_seconds'] ?? 60,
             'cpu_limit' => $data['cpu_limit'] ?? 1,
@@ -142,6 +151,7 @@ class ProjectController extends Controller
             'desired_state' => 'stopped',
             'node_id' => $data['node_id'] ?? null,
             'auto_deploy' => (bool) ($data['auto_deploy'] ?? false),
+            'auto_domain' => $autoDomain,
             'webhook_secret' => Str::random(48),
             'backup_schedule' => $data['backup_schedule'] ?? null,
             'backup_retention_days' => $data['backup_retention_days'] ?? null,
@@ -209,14 +219,33 @@ class ProjectController extends Controller
             }
             $targetNode = $node;
         }
-        if (array_key_exists('host_port', $data)) {
-            $data['host_port'] = $this->resolveHostPort($data['host_port'], $targetNode, $project->id);
-        } elseif (isset($data['node_id']) && $data['node_id'] !== $project->node_id && $project->host_port) {
-            try {
-                $this->ports->assertAvailable((int) $project->host_port, $targetNode, $project->id);
-            } catch (OperationException $e) {
-                throw ValidationException::withMessages(['host_port' => [$e->getMessage()]]);
+        $exposeBefore = $project->expose_host_port !== false;
+        $exposeAfter = array_key_exists('expose_host_port', $data) ? (bool) $data['expose_host_port'] : $exposeBefore;
+        $hostPortBefore = $project->host_port ? (int) $project->host_port : null;
+
+        if ($exposeAfter) {
+            if (array_key_exists('host_port', $data)) {
+                $data['host_port'] = $this->resolveHostPort($data['host_port'], $targetNode, $project->id);
+            } elseif (! $exposeBefore) {
+                // Turning direct port access back on: verify the previous port is still free, or allocate a fresh one.
+                if ($project->host_port) {
+                    try {
+                        $this->ports->assertAvailable((int) $project->host_port, $targetNode, $project->id);
+                    } catch (OperationException) {
+                        $data['host_port'] = $this->resolveHostPort(null, $targetNode, $project->id);
+                    }
+                } else {
+                    $data['host_port'] = $this->resolveHostPort(null, $targetNode, $project->id);
+                }
+            } elseif (isset($data['node_id']) && $data['node_id'] !== $project->node_id && $project->host_port) {
+                try {
+                    $this->ports->assertAvailable((int) $project->host_port, $targetNode, $project->id);
+                } catch (OperationException $e) {
+                    throw ValidationException::withMessages(['host_port' => [$e->getMessage()]]);
+                }
             }
+        } elseif (array_key_exists('host_port', $data) && $data['host_port'] === null) {
+            $data['host_port'] = null;
         }
         if (isset($data['repo_url']) || isset($data['deployment_method'])) {
             $repoUrl = $this->normalizeRepoUrl($method, $data['repo_url'] ?? $project->repo_url);
@@ -250,6 +279,11 @@ class ProjectController extends Controller
         unset($data['environment_variables']);
 
         $project->update($data);
+        $hostPortAfter = $project->host_port ? (int) $project->host_port : null;
+        $exposureChanged = ($exposeBefore !== $exposeAfter) || ($exposeAfter && $hostPortBefore !== $hostPortAfter);
+        if ($exposureChanged && $project->status === 'running') {
+            $this->deployments->queueRoutingSync($project);
+        }
         ActivityLogger::log('project.updated', "Project {$project->name} updated", $project);
 
         return response()->json(['data' => $this->detail($project->fresh())]);
@@ -959,6 +993,7 @@ class ProjectController extends Controller
             'working_directory' => ['sometimes', 'nullable', 'string', 'max:512', 'regex:/^\/[a-zA-Z0-9._\/-]*$/'],
             'port' => ['sometimes', 'integer', 'min:1', 'max:65535'],
             'host_port' => ['sometimes', 'nullable', 'integer', 'min:1024', 'max:65535'],
+            'expose_host_port' => ['sometimes', 'boolean'],
             'health_path' => ['sometimes', 'nullable', 'string', 'max:255', 'regex:/^(\/[a-zA-Z0-9._~\/+?=-]*)?$/'],
             'health_check_grace_seconds' => ['sometimes', 'integer', 'min:10', 'max:600'],
             'cpu_limit' => ['sometimes', 'numeric', 'min:0.1', 'max:64'],
@@ -966,6 +1001,7 @@ class ProjectController extends Controller
             'storage_limit_mb' => ['sometimes', 'integer', 'min:128', 'max:1048576'],
             'node_id' => ['sometimes', 'nullable', 'uuid', 'exists:nodes,id'],
             'auto_deploy' => ['sometimes', 'boolean'],
+            'auto_domain' => ['sometimes', 'boolean'],
             'backup_schedule' => ['sometimes', 'nullable', Rule::in(['hourly', 'every_6_hours', 'daily', 'weekly'])],
             'backup_retention_days' => ['sometimes', 'nullable', 'integer', 'min:1', 'max:365'],
             'environment_variables' => ['sometimes', 'array', 'max:100'],
@@ -1066,8 +1102,12 @@ class ProjectController extends Controller
     {
         $fallback = app()->runningInConsole() ? null : request()->getHost();
         $host = $this->ports->publicHost($project, $fallback);
+        $exposed = $project->expose_host_port !== false;
         $project->setAttribute('public_host', $host);
-        $project->setAttribute('direct_url', $project->host_port && $host ? 'http://'.$host.':'.$project->host_port : null);
+        $project->setAttribute('direct_url', $exposed && $project->host_port && $host ? 'http://'.$host.':'.$project->host_port : null);
+        $preview = $this->domains->previewAutoHost($project, $project->node);
+        $project->setAttribute('auto_domain_preview', $preview['host'] ?? null);
+        $project->setAttribute('auto_domain_source', $preview['source'] ?? null);
     }
 
     protected function resolveHostPort(mixed $requested, ?Node $node, ?string $ignoreProjectId): int

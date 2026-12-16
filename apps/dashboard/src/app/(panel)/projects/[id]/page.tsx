@@ -7,15 +7,15 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import {
   AlertTriangle, ArrowLeft, ArrowUpRight, CheckCircle2, Clock, Copy, Cpu, Database, Download, ExternalLink, FileArchive, FileCode2, FolderKanban, GitBranch,
-  Globe2, HardDrive, History, KeyRound, Layers, MemoryStick, MoreHorizontal, Play, Plus, Puzzle, RefreshCw, Rocket, RotateCw, ScrollText,
-  Settings2, Sparkles, Square, SquareTerminal, Terminal, Trash2, Upload, UploadCloud, XCircle,
+  Globe2, HardDrive, History, KeyRound, Layers, Lock, MemoryStick, MoreHorizontal, Play, Plus, Puzzle, RefreshCw, Rocket, RotateCw, ScrollText,
+  Settings2, ShieldCheck, Sparkles, Square, SquareTerminal, Terminal, Trash2, Unlock, Upload, UploadCloud, XCircle,
 } from 'lucide-react';
 import {
   cn, DEPLOYMENT_STATUS_LABELS, formatBytes, formatCpu, formatDate, formatDuration, formatMb, getErrorMessage, PROJECT_STATUS_LABELS,
   PROJECT_STATUS_TONES, relativeTime,
 } from '@cloud-panel/shared';
 import type { Addon, Deployment, EnvironmentVariable, Project } from '@cloud-panel/types';
-import { addonsApi, ApiError, nodesApi, projectsApi, templatesApi } from '@/lib/api';
+import { addonsApi, ApiError, domainsApi, nodesApi, projectsApi, templatesApi } from '@/lib/api';
 import { AddonPicker, addonLabel, addonsSupportedFor } from '@/components/addon-picker';
 import { ConnectDomainDialog, EditDomainDialog, type DomainWithExtra } from '@/components/domain-dialogs';
 import { PageHeader, EmptyState, ErrorState, RuntimeMark, StatCard, KeyValue, CopyButton, ConfirmDialog, NameConfirmDialog, CodeBlock } from '@/components/shared';
@@ -68,6 +68,7 @@ export default function ProjectDetailPage() {
   const [envImportAutoSecret, setEnvImportAutoSecret] = React.useState(true);
   const [envDelete, setEnvDelete] = React.useState<EnvironmentVariable | null>(null);
   const [connectDomainOpen, setConnectDomainOpen] = React.useState(false);
+  const [connectDomainProtocol, setConnectDomainProtocol] = React.useState<'https' | 'http'>('https');
   const [editDomain, setEditDomain] = React.useState<DomainWithExtra | null>(null);
   const [terminalMode, setTerminalMode] = React.useState<'shell' | 'console'>('shell');
 
@@ -216,6 +217,28 @@ export default function ProjectDetailPage() {
     onError: (error) => toast.error(getErrorMessage(error)),
   });
 
+  const autoDomainMutation = useMutation({
+    mutationFn: (protocol: 'https' | 'http') => domainsApi.autoProvision(id, protocol),
+    onSuccess: (res) => {
+      toast.success('Auto domain created', { description: res.message, duration: 6000 });
+      refreshProject();
+    },
+    onError: (error) => toast.error(error instanceof ApiError ? Object.values(error.errors)[0]?.[0] || error.message : getErrorMessage(error)),
+  });
+
+  const toggleDirectPortMutation = useMutation({
+    mutationFn: (expose: boolean) => projectsApi.update(id, { expose_host_port: expose }),
+    onSuccess: (_updated, expose) => {
+      toast.success(expose ? 'Direct HTTP port enabled' : 'Direct HTTP port closed', {
+        description: expose
+          ? 'The container is being updated to expose the direct http://<vps-ip>:<port> URL.'
+          : 'The container is being updated to close the direct port. Traffic is served only through Traefik domains.',
+      });
+      refreshProject();
+    },
+    onError: (error) => toast.error(error instanceof ApiError ? Object.values(error.errors)[0]?.[0] || error.message : getErrorMessage(error)),
+  });
+
   if (projectQuery.isLoading) {
     return <div className="space-y-5"><Skeleton className="h-16 w-full rounded-2xl" /><Skeleton className="h-10 w-[520px] max-w-full rounded-xl" /><div className="grid gap-4 lg:grid-cols-3">{[...Array(3)].map((_, i) => <Skeleton key={i} className="h-64 rounded-2xl" />)}</div></div>;
   }
@@ -227,9 +250,19 @@ export default function ProjectDetailPage() {
   const latest = p.latest_deployment;
   const isActive = Boolean(latest && ACTIVE_STATUSES.includes(latest.status) && p.status === 'deploying');
   const envVars: EnvironmentVariable[] = envQuery.data ?? p.environment_variables ?? [];
-  const firstDomain = p.domains?.find((d) => d.verified_at);
-  const directUrl = p.direct_url || (p.host_port ? `http://${p.public_host || 'your-vps-ip'}:${p.host_port}` : null);
-  const appUrl = firstDomain ? `${firstDomain.ssl_enabled && !/\.(test|localhost|local|internal)$/.test(firstDomain.host.replace(/^\*\./, '')) ? 'https' : 'http'}://${firstDomain.host.replace(/^\*\./, 'www.')}` : directUrl;
+  const isInternalHost = (host: string) => /\.(test|localhost|local|internal)$/.test(host.replace(/^\*\./, ''));
+  const firstHttpsDomain = p.domains?.find((d) => d.status !== 'disabled' && d.ssl_enabled && !isInternalHost(d.host));
+  const firstHttpDomain = p.domains?.find((d) => d.status !== 'disabled' && (!d.ssl_enabled || isInternalHost(d.host)));
+  const firstDomain = firstHttpsDomain || p.domains?.find((d) => d.verified_at && d.status !== 'disabled');
+  const exposeDirectPort = p.expose_host_port !== false;
+  const directUrl = exposeDirectPort ? (p.direct_url || (p.host_port ? `http://${p.public_host || 'your-vps-ip'}:${p.host_port}` : null)) : null;
+  const httpsDomainUrl = firstHttpsDomain ? `https://${firstHttpsDomain.host.replace(/^\*\./, 'www.')}` : null;
+  const httpDomainUrl = firstHttpDomain ? `http://${firstHttpDomain.host.replace(/^\*\./, 'www.')}` : null;
+  const appUrl = firstDomain ? `${firstDomain.ssl_enabled && !isInternalHost(firstDomain.host) ? 'https' : 'http'}://${firstDomain.host.replace(/^\*\./, 'www.')}` : directUrl;
+  const openConnectDomain = (protocol: 'https' | 'http' = 'https') => {
+    setConnectDomainProtocol(protocol);
+    setConnectDomainOpen(true);
+  };
   const deployments = deploymentsQuery.data?.data ?? [];
 
   return (
@@ -252,7 +285,7 @@ export default function ProjectDetailPage() {
               <span className="flex items-center gap-1.5"><Layers className="size-3.5" /> {p.runtime === 'auto' ? 'Auto-detect' : p.runtime}{p.runtime_version ? ` ${p.runtime_version}` : ''}</span>
               <span className="flex items-center gap-1.5"><ServerIcon /> {p.node?.name || 'No node assigned'}</span>
               <span className="flex items-center gap-1.5 font-mono">container :{p.port}</span>
-              {p.host_port ? <span className="flex items-center gap-1.5 font-mono">public :{p.host_port}</span> : null}
+              {exposeDirectPort && p.host_port ? <span className="flex items-center gap-1.5 font-mono">public :{p.host_port}</span> : !exposeDirectPort ? <span className="flex items-center gap-1.5 text-success"><ShieldCheck className="size-3.5" /> direct port closed</span> : null}
               <span className="flex items-center gap-1.5"><Clock className="size-3.5" /> Updated {relativeTime(p.updated_at)}</span>
             </div>
           </div>
@@ -306,19 +339,95 @@ export default function ProjectDetailPage() {
         </Card>
       ) : null}
 
-      {p.status === 'running' && p.active_deployment && !isActive && (!p.domains || p.domains.length === 0) ? (
+      {p.status === 'running' && p.active_deployment && !isActive ? (
         <Card className="border-primary/25 bg-primary/[0.03]">
-          <CardContent className="flex flex-col gap-3 p-4 pt-4 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-start gap-3">
-              <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-success/10 text-success"><CheckCircle2 className="size-4" /></span>
-              <div className="min-w-0">
-                <p className="text-[13.5px] font-medium text-foreground">Deployment #{p.active_deployment.number} is live on your VPS</p>
-                <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">Direct access: {directUrl ? <a href={directUrl} target="_blank" rel="noreferrer" className="break-all font-mono font-medium text-primary underline underline-offset-2">{directUrl}</a> : <span className="font-mono">http://your-vps-ip:{p.host_port || 'auto'}</span>}. Change the public port in Settings, or connect a domain for automatic HTTPS.</p>
+          <CardContent className="space-y-3 p-4 pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <span className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-success/10 text-success"><CheckCircle2 className="size-4" /></span>
+                <div>
+                  <p className="text-[13.5px] font-medium text-foreground">Deployment #{p.active_deployment.number} is live — choose how to access it</p>
+                  <p className="text-xs text-muted-foreground">Use the HTTPS domain for public users, or HTTP origin / direct URL to connect Cloudflare or your own domain.</p>
+                </div>
               </div>
+              <Button size="sm" variant="secondary" onClick={() => openConnectDomain('https')}><Globe2 /> Connect custom / Cloudflare domain</Button>
             </div>
-            <div className="flex shrink-0 flex-wrap gap-2">
-              {directUrl && p.host_port ? <Button size="sm" variant="secondary" asChild><a href={directUrl} target="_blank" rel="noreferrer"><ExternalLink /> Open direct URL</a></Button> : null}
-              <Button size="sm" className="shrink-0" onClick={() => setConnectDomainOpen(true)}><Globe2 /> Connect domain</Button>
+
+            <div className="grid gap-3 md:grid-cols-2">
+              {/* Option 1: HTTPS Domain */}
+              <div className="flex flex-col justify-between gap-2.5 rounded-xl border border-border bg-card/85 p-3.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="flex items-center gap-1.5 text-xs font-semibold text-foreground"><Lock className="size-3.5 text-success" /> HTTPS domain (Auto SSL)</p>
+                    {httpsDomainUrl && firstHttpsDomain ? (
+                      <div className="mt-1.5 flex items-center gap-1.5">
+                        <a href={httpsDomainUrl} target="_blank" rel="noreferrer" className="truncate font-mono text-xs font-medium text-primary underline underline-offset-2">{httpsDomainUrl}</a>
+                        <CopyButton value={httpsDomainUrl} />
+                      </div>
+                    ) : (
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {p.auto_domain_preview
+                          ? <>Ready to generate <span className="font-mono text-foreground">https://{p.auto_domain_preview}</span></>
+                          : 'Connect a domain or configure a default domain in Settings for automatic HTTPS.'}
+                      </p>
+                    )}
+                  </div>
+                  {firstHttpsDomain ? (
+                    <StatusBadge
+                      label={firstHttpsDomain.certificate?.status === 'active' ? 'SSL active' : firstHttpsDomain.verified_at ? 'SSL pending' : 'Pending DNS'}
+                      tone={firstHttpsDomain.certificate?.status === 'active' ? 'success' : 'warning'}
+                    />
+                  ) : null}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {httpsDomainUrl ? (
+                    <Button size="xs" asChild><a href={httpsDomainUrl} target="_blank" rel="noreferrer"><ExternalLink /> Open HTTPS</a></Button>
+                  ) : p.auto_domain_preview ? (
+                    <Button size="xs" loading={autoDomainMutation.isPending} onClick={() => autoDomainMutation.mutate('https')}><Sparkles /> Generate Auto HTTPS</Button>
+                  ) : null}
+                  <Button size="xs" variant="secondary" onClick={() => openConnectDomain('https')}><Globe2 /> {httpsDomainUrl ? 'Add HTTPS domain' : 'Connect custom HTTPS'}</Button>
+                </div>
+              </div>
+
+              {/* Option 2: HTTP Direct / Cloudflare Origin */}
+              <div className="flex flex-col justify-between gap-2.5 rounded-xl border border-border bg-card/85 p-3.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="flex items-center gap-1.5 text-xs font-semibold text-foreground"><Unlock className="size-3.5 text-warning" /> HTTP origin / Direct URL (Cloudflare &amp; Proxy)</p>
+                    {httpDomainUrl ? (
+                      <div className="mt-1.5 flex items-center gap-1.5">
+                        <a href={httpDomainUrl} target="_blank" rel="noreferrer" className="truncate font-mono text-xs font-medium text-primary underline underline-offset-2">{httpDomainUrl}</a>
+                        <CopyButton value={httpDomainUrl} />
+                      </div>
+                    ) : directUrl ? (
+                      <div className="mt-1.5 flex items-center gap-1.5">
+                        <a href={directUrl} target="_blank" rel="noreferrer" className="truncate font-mono text-xs font-medium text-primary underline underline-offset-2">{directUrl}</a>
+                        <CopyButton value={directUrl} />
+                      </div>
+                    ) : (
+                      <p className="mt-1 text-xs text-muted-foreground">Direct VPS port is closed — traffic goes only through Traefik domains.</p>
+                    )}
+                    {httpDomainUrl && directUrl ? (
+                      <p className="mt-1 truncate font-mono text-[11px] text-muted-foreground">Direct port: {directUrl}</p>
+                    ) : null}
+                  </div>
+                  <Badge variant={exposeDirectPort ? 'secondary' : 'success'}>{exposeDirectPort ? 'Port open' : 'Port closed'}</Badge>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {(httpDomainUrl || directUrl) ? (
+                    <Button size="xs" variant="secondary" asChild><a href={httpDomainUrl || directUrl || '#'} target="_blank" rel="noreferrer"><ExternalLink /> Open HTTP</a></Button>
+                  ) : null}
+                  <Button size="xs" variant="secondary" onClick={() => openConnectDomain('http')}><Globe2 /> Connect HTTP / Cloudflare</Button>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    loading={toggleDirectPortMutation.isPending}
+                    onClick={() => toggleDirectPortMutation.mutate(!exposeDirectPort)}
+                  >
+                    {exposeDirectPort ? 'Close direct port' : 'Open direct port'}
+                  </Button>
+                </div>
+              </div>
             </div>
           </CardContent>
         </Card>
@@ -372,7 +481,9 @@ export default function ProjectDetailPage() {
                   <KeyValue label="Deployment method"><span className="capitalize">{p.deployment_method.replace('_', ' ')}</span></KeyValue>
                   <KeyValue label="Container port"><span className="font-mono">{p.port}</span></KeyValue>
                   <KeyValue label="Public direct URL">
-                    {directUrl ? (
+                    {!exposeDirectPort ? (
+                      <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">Closed (Traefik domains only)</span>
+                    ) : directUrl ? (
                       <span className="inline-flex max-w-full items-center gap-1.5">
                         <a href={directUrl} target="_blank" rel="noreferrer" className="truncate font-mono text-xs text-primary underline underline-offset-2">{directUrl}</a>
                         <CopyButton value={directUrl} />
@@ -408,13 +519,19 @@ export default function ProjectDetailPage() {
               <Card>
                 <CardHeader className="flex-row items-center justify-between space-y-0">
                   <div><CardTitle>Domains</CardTitle><CardDescription>Public vhosts &amp; HTTPS certificates</CardDescription></div>
-                  <Button variant="ghost" size="sm" onClick={() => setConnectDomainOpen(true)}><Plus /> Connect</Button>
+                  <Button variant="ghost" size="sm" onClick={() => openConnectDomain('https')}><Plus /> Connect</Button>
                 </CardHeader>
                 <CardContent className="space-y-2 pt-1">
-                  {p.domains && p.domains.length > 0 ? p.domains.map((domain) => (
+                  {p.domains && p.domains.length > 0 ? p.domains.map((domain) => {
+                    const scheme = domain.ssl_enabled && !isInternalHost(domain.host) ? 'https' : 'http';
+                    const url = `${scheme}://${domain.host.replace(/^\*\./, 'www.')}`;
+                    return (
                     <div key={domain.id} className="flex items-center justify-between gap-2 rounded-xl border border-border bg-surface-2/40 px-3 py-2.5">
                       <div className="min-w-0">
-                        <p className="truncate font-mono text-xs font-medium">{domain.host}</p>
+                        <a href={url} target="_blank" rel="noreferrer" className="inline-flex max-w-full items-center gap-1 truncate font-mono text-xs font-medium hover:text-primary hover:underline">
+                          <span className="truncate">{scheme}://{domain.host}</span>
+                          <ExternalLink className="size-3 shrink-0 opacity-60" />
+                        </a>
                         <p className="mt-0.5 text-[11px] text-muted-foreground">→ port {domain.target_port} · {domain.dns_mode === 'cloudflare' ? 'Cloudflare DNS' : 'Manual DNS'}</p>
                       </div>
                       <div className="flex shrink-0 items-center gap-1">
@@ -422,10 +539,15 @@ export default function ProjectDetailPage() {
                         <Button variant="ghost" size="icon-sm" aria-label={`Edit vhost for ${domain.host}`} title="Edit vhost & HTTPS" onClick={() => setEditDomain(domain as DomainWithExtra)}><Settings2 /></Button>
                       </div>
                     </div>
-                  )) : (
+                  );}) : (
                     <div className="rounded-xl border border-dashed border-border px-3 py-5 text-center">
-                      <p className="text-xs leading-relaxed text-muted-foreground">No public domain yet. Connect one to get automatic HTTPS, then edit its vhost any time.</p>
-                      <Button size="sm" variant="secondary" className="mt-3" onClick={() => setConnectDomainOpen(true)}><Globe2 /> Connect domain</Button>
+                      <p className="text-xs leading-relaxed text-muted-foreground">No public domain yet. Generate an automatic HTTPS subdomain or connect your custom / Cloudflare domain.</p>
+                      <div className="mt-3 flex flex-wrap justify-center gap-2">
+                        {p.auto_domain_preview ? (
+                          <Button size="sm" loading={autoDomainMutation.isPending} onClick={() => autoDomainMutation.mutate('https')}><Sparkles /> Auto HTTPS</Button>
+                        ) : null}
+                        <Button size="sm" variant="secondary" onClick={() => openConnectDomain('https')}><Globe2 /> Connect domain</Button>
+                      </div>
                     </div>
                   )}
                 </CardContent>
@@ -832,7 +954,8 @@ export default function ProjectDetailPage() {
       <ConnectDomainDialog
         open={connectDomainOpen}
         onOpenChange={setConnectDomainOpen}
-        project={{ id: p.id, name: p.name, port: p.port, health_path: p.health_path }}
+        project={{ id: p.id, name: p.name, port: p.port, health_path: p.health_path, auto_domain_preview: p.auto_domain_preview }}
+        initialProtocol={connectDomainProtocol}
         onChanged={refreshProject}
       />
       <EditDomainDialog
@@ -1064,11 +1187,11 @@ function ProjectSettings({ project, nodes, addonCatalog, addonsLoading, onSaved,
   const buildInitialForm = React.useCallback(() => {
     const cfg = project.build_config || {};
     return {
-      name: project.name, description: project.description || '', port: String(project.port), host_port: project.host_port ? String(project.host_port) : '', health_path: project.health_path || '',
+      name: project.name, description: project.description || '', port: String(project.port), host_port: project.host_port ? String(project.host_port) : '', expose_host_port: project.expose_host_port !== false, health_path: project.health_path || '',
       health_check_grace_seconds: String(project.health_check_grace_seconds ?? 60), cpu_limit: String(project.cpu_limit), memory_limit_mb: String(project.memory_limit_mb),
       storage_limit_mb: String(project.storage_limit_mb), start_command: project.start_command || '', working_directory: project.working_directory || '',
       node_id: project.node_id || '', backup_schedule: project.backup_schedule || '', backup_retention_days: String(project.backup_retention_days ?? 14),
-      auto_deploy: Boolean(project.auto_deploy), repo_url: project.repo_url || '', repo_branch: project.repo_branch || 'main', image: project.image || '',
+      auto_deploy: Boolean(project.auto_deploy), auto_domain: project.auto_domain !== false, repo_url: project.repo_url || '', repo_branch: project.repo_branch || 'main', image: project.image || '',
       source_token: '', build_command: String(cfg.build_command || ''), output_directory: String(cfg.output_directory || ''), package_manager: String(cfg.package_manager || 'auto'),
       dockerfile_path: String(cfg.dockerfile_path || 'Dockerfile'), compose_file: String(cfg.compose_file || 'docker-compose.yml'), service_name: String(cfg.service_name || ''),
       registry_server: String(cfg.registry_server || 'https://index.docker.io/v1/'), registry_username: String(cfg.registry_username || ''), registry_password: '',
@@ -1098,10 +1221,10 @@ function ProjectSettings({ project, nodes, addonCatalog, addonsLoading, onSaved,
       };
       if (form.registry_password) buildConfig.registry_password = form.registry_password;
       const payload: Record<string, unknown> = {
-        name: form.name, description: form.description || null, port: Number(form.port), host_port: form.host_port.trim() ? Number(form.host_port) : null, health_path: form.health_path, health_check_grace_seconds: Number(form.health_check_grace_seconds),
+        name: form.name, description: form.description || null, port: Number(form.port), expose_host_port: form.expose_host_port, host_port: form.expose_host_port ? (form.host_port.trim() ? Number(form.host_port) : null) : null, health_path: form.health_path, health_check_grace_seconds: Number(form.health_check_grace_seconds),
         cpu_limit: Number(form.cpu_limit), memory_limit_mb: Number(form.memory_limit_mb), storage_limit_mb: Number(form.storage_limit_mb),
         start_command: form.start_command || null, working_directory: form.working_directory || null, node_id: form.node_id || null,
-        backup_schedule: form.backup_schedule || null, backup_retention_days: Number(form.backup_retention_days), auto_deploy: form.auto_deploy,
+        backup_schedule: form.backup_schedule || null, backup_retention_days: Number(form.backup_retention_days), auto_deploy: form.auto_deploy, auto_domain: form.auto_domain,
         build_config: buildConfig,
         addons: form.addons,
       };
@@ -1136,7 +1259,11 @@ function ProjectSettings({ project, nodes, addonCatalog, addonsLoading, onSaved,
             <Field label="Project name" htmlFor="set-name" className="sm:col-span-2 lg:col-span-1"><Input id="set-name" value={form.name} onChange={(e) => set('name', e.target.value)} /></Field>
             <Field label="Description" htmlFor="set-desc" className="sm:col-span-2"><Input id="set-desc" value={form.description} onChange={(e) => set('description', e.target.value)} /></Field>
             <Field label="Container port" htmlFor="set-port"><Input id="set-port" type="number" value={form.port} onChange={(e) => set('port', e.target.value)} /></Field>
-            <Field label="Public HTTP port" htmlFor="set-host-port" hint="Direct URL http://<vps-ip>:<port>. Leave empty to auto-assign a new random port. Redeploy to apply."><Input id="set-host-port" type="number" min={1024} max={65535} placeholder="Auto (random)" value={form.host_port} onChange={(e) => set('host_port', e.target.value)} /></Field>
+            <Field label="Public HTTP port" htmlFor="set-host-port" hint={form.expose_host_port ? 'Direct URL http://<vps-ip>:<port>. Leave empty to auto-assign a new random port.' : 'Disabled — container only accepts traffic through Traefik domains.'}><Input id="set-host-port" type="number" min={1024} max={65535} disabled={!form.expose_host_port} placeholder={form.expose_host_port ? 'Auto (random)' : 'Closed'} value={form.host_port} onChange={(e) => set('host_port', e.target.value)} /></Field>
+            <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface/50 p-3.5">
+              <span><span className="block text-[13px] font-medium">Expose direct HTTP port</span><span className="block text-xs text-muted-foreground">Disable once your HTTPS domain or Cloudflare route is active.</span></span>
+              <Switch checked={form.expose_host_port} onCheckedChange={(v) => set('expose_host_port', v)} />
+            </label>
             <Field label="Health check path" htmlFor="set-health" hint="Leave empty for bots/workers with no HTTP server."><Input id="set-health" value={form.health_path} onChange={(e) => set('health_path', e.target.value)} placeholder="/" /></Field>
             <Field label="Health grace (seconds)" htmlFor="set-grace"><Input id="set-grace" type="number" value={form.health_check_grace_seconds} onChange={(e) => set('health_check_grace_seconds', e.target.value)} /></Field>
             <Field label="Start command" htmlFor="set-start" className="sm:col-span-2" hint="Leave empty to auto-detect on every deploy, or click Auto-detect to inspect source now. Use {{PORT}} for the app port.">
@@ -1176,6 +1303,7 @@ function ProjectSettings({ project, nodes, addonCatalog, addonsLoading, onSaved,
             <Field label="Backup schedule" htmlFor="set-schedule"><NativeSelect id="set-schedule" value={form.backup_schedule} onChange={(e) => set('backup_schedule', e.target.value)}><option value="">Manual only</option><option value="hourly">Every hour</option><option value="every_6_hours">Every 6 hours</option><option value="daily">Daily</option><option value="weekly">Weekly</option></NativeSelect></Field>
             <Field label="Backup retention (days)" htmlFor="set-retention"><Input id="set-retention" type="number" value={form.backup_retention_days} onChange={(e) => set('backup_retention_days', e.target.value)} /></Field>
             <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface/50 p-3.5 sm:col-span-2 lg:col-span-1"><span><span className="block text-[13px] font-medium">Auto-deploy on push</span><span className="block text-xs text-muted-foreground">GitHub webhook</span></span><Switch checked={form.auto_deploy} onCheckedChange={(v) => set('auto_deploy', v)} /></label>
+            <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface/50 p-3.5 sm:col-span-2 lg:col-span-1"><span><span className="block text-[13px] font-medium">Auto HTTPS domain</span><span className="block text-xs text-muted-foreground">Provision subdomain on deploy if none set</span></span><Switch checked={form.auto_domain} onCheckedChange={(v) => set('auto_domain', v)} /></label>
           </CardContent>
         </Card>
 

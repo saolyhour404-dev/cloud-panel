@@ -783,6 +783,162 @@ class DomainService
     }
 
     /**
+     * Compute the automatic subdomain candidate for a project using either the
+     * panel's configured default_domain (e.g. <slug>.apps.example.com) or, when
+     * fallback is enabled, <slug>.<ip-dashed>.sslip.io for public IPv4 nodes.
+     *
+     * @return array{host: string, source: 'default_domain'|'sslip', target: string|null}|null
+     */
+    public function previewAutoHost(Project $project, ?Node $node = null, ?bool $allowSslipFallback = null): ?array
+    {
+        $project->loadMissing('node');
+        $node ??= $project->node;
+
+        $rawSlug = strtolower((string) preg_replace('/[^a-z0-9-]+/', '-', (string) $project->slug));
+        $slug = trim($rawSlug, '-');
+        if ($slug === '') {
+            $slug = 'app';
+        }
+        $slug = substr($slug, 0, 48);
+
+        $nodeIp = ($node && is_array($node->labels) && ! empty($node->labels['public_ip']))
+            ? trim((string) $node->labels['public_ip'])
+            : null;
+        $defaultTarget = $this->settings->get('default_dns_target');
+        $target = $nodeIp ?: (is_string($defaultTarget) && trim($defaultTarget) !== '' ? trim($defaultTarget) : null);
+
+        $defaultDomain = $this->settings->get('default_domain');
+        if (is_string($defaultDomain)) {
+            $base = strtolower(ltrim(rtrim(trim($defaultDomain), '.'), '*.'));
+            if ($base !== '' && preg_match('/^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$/', $base)) {
+                $host = $this->uniqueAutoHost($slug, $base, $project);
+
+                return ['host' => $host, 'source' => 'default_domain', 'target' => $target];
+            }
+        }
+
+        $sslipEnabled = $allowSslipFallback ?? (bool) $this->settings->get('auto_domain_sslip_fallback', true);
+        if (! $sslipEnabled) {
+            return null;
+        }
+
+        $ipCandidate = null;
+        foreach (array_filter([$nodeIp, is_string($defaultTarget) ? trim($defaultTarget) : null]) as $candidate) {
+            if (filter_var($candidate, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
+                $ipCandidate = $candidate;
+                break;
+            }
+        }
+        if ($ipCandidate === null) {
+            return null;
+        }
+
+        $dashedIp = str_replace('.', '-', $ipCandidate);
+        $host = $this->uniqueAutoHost($slug, "{$dashedIp}.sslip.io", $project);
+
+        return ['host' => $host, 'source' => 'sslip', 'target' => $ipCandidate];
+    }
+
+    /**
+     * Automatically provision a subdomain for a project on deployment (or on demand).
+     *
+     * @param  'https'|'http'  $protocolMode
+     */
+    public function provisionAutoDomain(
+        Project $project,
+        ?Node $node = null,
+        bool $force = false,
+        string $protocolMode = 'https',
+        bool $queueRoutingSync = false,
+    ): ?Domain {
+        if ($project->type === 'game') {
+            return null;
+        }
+        if (! $force) {
+            if ($project->auto_domain === false) {
+                return null;
+            }
+            if (! (bool) $this->settings->get('auto_domain_enabled', true)) {
+                return null;
+            }
+            if ($project->domains()->exists()) {
+                return null;
+            }
+        }
+
+        $plan = $this->previewAutoHost($project, $node);
+        if ($plan === null) {
+            return null;
+        }
+
+        $host = $plan['host'];
+        $isInternal = $this->traefik->isInternalHost($host);
+        $useHttps = $protocolMode === 'https' && ! $isInternal;
+
+        $domain = Domain::create([
+            'project_id' => $project->id,
+            'host' => $host,
+            'type' => 'subdomain',
+            'target_port' => (int) ($project->port ?: 80),
+            'protocol' => 'http',
+            'redirect_to' => null,
+            'redirect_https' => $useHttps,
+            'ssl_enabled' => $useHttps,
+            'path_prefix' => null,
+            'custom_headers' => [],
+            'websocket' => true,
+            'health_path' => $project->health_path,
+            'verification_token' => Str::random(40),
+            'verified_at' => now(),
+            'status' => 'active',
+            'dns_mode' => 'manual',
+            'proxied' => false,
+            'dns_target' => $plan['target'],
+            'last_checked_at' => now(),
+        ]);
+
+        if ($useHttps) {
+            $this->ensureCertificateRecord($domain);
+        }
+
+        if ($queueRoutingSync && $project->status === 'running') {
+            app(DeploymentService::class)->queueRoutingSync($project);
+        }
+
+        ActivityLogger::log(
+            'domain.auto_provisioned',
+            "Auto-provisioned ".($useHttps ? 'HTTPS' : 'HTTP')." domain {$domain->host} for {$project->name}",
+            $domain,
+            ['project_id' => $project->id, 'source' => $plan['source'], 'protocol' => $useHttps ? 'https' : 'http'],
+        );
+
+        return $domain->fresh(['certificate', 'dnsRecords', 'project']);
+    }
+
+    protected function uniqueAutoHost(string $slug, string $suffix, Project $project): string
+    {
+        $candidate = "{$slug}.{$suffix}";
+        if (! Domain::where('host', $candidate)->exists()) {
+            return $candidate;
+        }
+
+        $shortId = strtolower(substr(str_replace('-', '', (string) $project->id), 0, 4)) ?: '1';
+        $withId = substr($slug, 0, 42)."-{$shortId}.{$suffix}";
+        if (! Domain::where('host', $withId)->exists()) {
+            return $withId;
+        }
+
+        for ($i = 2; $i <= 50; $i++) {
+            $numbered = substr($slug, 0, 42)."-{$shortId}-{$i}.{$suffix}";
+            if (! Domain::where('host', $numbered)->exists()) {
+                return $numbered;
+            }
+        }
+
+        return substr($slug, 0, 36).'-'.strtolower(Str::random(6)).".{$suffix}";
+    }
+
+    /**
      * Pause or resume routing for a domain without deleting its configuration.
      */
     public function toggleStatus(Domain $domain, bool $enabled): Domain

@@ -337,10 +337,39 @@ export const filesApi = {
 
 export type NodePayload = { name?: string; agent_url?: string; agent_token?: string; roles?: NodeRole[]; labels?: Record<string, string>; location?: string | null; maintenance_mode?: boolean; is_local?: boolean };
 
+export type NodeJoinTokenPayload = {
+  name?: string | null;
+  location?: string | null;
+  roles?: NodeRole[];
+  repo_url?: string | null;
+  image?: string | null;
+  acme_email?: string | null;
+  panel_url?: string | null;
+  panel_ip?: string | null;
+  tailscale?: boolean;
+  allow_public_agent?: boolean;
+  insecure?: boolean;
+  ttl_minutes?: number;
+};
+
+export type NodeJoinTokenResponse = {
+  join_token: string;
+  join_url: string;
+  script_url: string;
+  panel_url: string;
+  command: string;
+  full_command?: string;
+  expires_at: string;
+  ttl_minutes: number;
+  insecure_tls: boolean;
+};
+
 export const nodesApi = {
   list: () => apiFetch<ApiEnvelope<Node[]>>('/api/nodes').then((r) => r.data),
   get: (id: string) => apiFetch<ApiEnvelope<Node & { agents?: unknown[] }>>(`/api/nodes/${id}`).then((r) => r.data),
   create: (payload: NodePayload) => apiFetch<{ data: Node; message: string }>('/api/nodes', { method: 'POST', body: payload }),
+  createJoinToken: (payload: NodeJoinTokenPayload = {}) =>
+    apiFetch<{ data: NodeJoinTokenResponse; message: string }>('/api/nodes/join-token', { method: 'POST', body: payload }),
   update: (id: string, payload: NodePayload) => apiFetch<{ data: Node; message: string }>(`/api/nodes/${id}`, { method: 'PATCH', body: payload }),
   remove: (id: string) => apiFetch(`/api/nodes/${id}`, { method: 'DELETE' }),
   heartbeat: (id: string) => apiFetch<{ data: Node; reached: boolean; message: string }>(`/api/nodes/${id}/heartbeat`, { method: 'POST' }),
@@ -361,6 +390,8 @@ export const domainsApi = {
   },
   get: (id: string) => apiFetch<ApiEnvelope<Domain>>(`/api/domains/${id}`).then((r) => r.data),
   create: (payload: DomainPayload) => apiFetch<{ data: Domain; message: string }>('/api/domains', { method: 'POST', body: payload }),
+  autoProvision: (projectId: string, protocol: 'https' | 'http' = 'https') =>
+    apiFetch<{ data: Domain; message: string }>(`/api/projects/${projectId}/auto-domain`, { method: 'POST', body: { protocol } }),
   update: (id: string, payload: DomainPayload) => apiFetch<{ data: Domain; message: string }>(`/api/domains/${id}`, { method: 'PATCH', body: payload }),
   remove: (id: string) => apiFetch(`/api/domains/${id}`, { method: 'DELETE' }),
   verify: (id: string) => apiFetch<{ data: Domain; message: string }>(`/api/domains/${id}/verify`, { method: 'POST' }),

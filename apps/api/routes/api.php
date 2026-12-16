@@ -33,6 +33,10 @@ Route::get('/health', fn () => response()->json(['data' => [
 ]]));
 
 Route::post('/webhooks/github/{project}', [WebhookController::class, 'github'])->middleware('throttle:60,1');
+Route::get('/nodes/install.sh', [NodeController::class, 'installScript']);
+Route::get('/nodes/join/{token}', [NodeController::class, 'joinScript'])->where('token', '[A-Za-z0-9]{32,128}')->middleware('throttle:30,1');
+Route::get('/nodes/agent-bundle.tar.gz', [NodeController::class, 'agentBundle'])->middleware('throttle:30,1');
+Route::post('/nodes/register', [NodeController::class, 'register'])->middleware('throttle:20,1');
 
 Route::prefix('auth')->group(function () {
     Route::post('/login', [AuthController::class, 'login']);
@@ -92,6 +96,7 @@ Route::middleware(['auth:sanctum', 'admin'])->group(function () {
     Route::post('/projects/{project}/deployments/{deployment}/cancel', [ProjectController::class, 'cancelDeployment']);
     Route::post('/projects/{project}/source', [ProjectController::class, 'uploadSource']);
     Route::post('/projects/{project}/sftp', [ProjectController::class, 'enableSftp']);
+    Route::post('/projects/{project}/auto-domain', [DomainController::class, 'autoProvision']);
     Route::post('/projects/{project}/sftp/reveal', [ProjectController::class, 'revealSftp']);
     Route::post('/projects/{project}/sftp/rotate', [ProjectController::class, 'rotateSftp']);
     Route::delete('/projects/{project}/sftp', [ProjectController::class, 'disableSftp']);
@@ -130,6 +135,7 @@ Route::middleware(['auth:sanctum', 'admin'])->group(function () {
     // Nodes
     Route::get('/nodes', [NodeController::class, 'index']);
     Route::post('/nodes', [NodeController::class, 'store']);
+    Route::post('/nodes/join-token', [NodeController::class, 'createJoinToken']);
     Route::get('/nodes/{node}', [NodeController::class, 'show']);
     Route::match(['put', 'patch'], '/nodes/{node}', [NodeController::class, 'update']);
     Route::delete('/nodes/{node}', [NodeController::class, 'destroy']);

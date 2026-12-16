@@ -4,11 +4,11 @@ import * as React from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { Activity, Cpu, HardDrive, MemoryStick, MoreHorizontal, Plus, RefreshCw, Server, Settings2, Trash2, Wrench } from 'lucide-react';
+import { Activity, CheckCircle2, ClipboardPaste, Cpu, HardDrive, MemoryStick, MoreHorizontal, Plus, RefreshCw, Server, Settings2, Terminal, Trash2, Wrench } from 'lucide-react';
 import { cn, formatDate, formatMb, formatPercent, getErrorMessage, NODE_ROLES, relativeTime } from '@cloud-panel/shared';
 import type { Node, NodeRole } from '@cloud-panel/types';
-import { ApiError, nodesApi, type NodePayload } from '@/lib/api';
-import { PageHeader, EmptyState, ErrorState, CardsSkeleton, ConfirmDialog } from '@/components/shared';
+import { ApiError, nodesApi, type NodeJoinTokenResponse, type NodePayload } from '@/lib/api';
+import { PageHeader, EmptyState, ErrorState, CardsSkeleton, ConfirmDialog, CopyButton } from '@/components/shared';
 import { Button } from '@/components/ui/button';
 import { Badge, StatusBadge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -18,6 +18,7 @@ import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, Dia
 export default function NodesPage() {
   const queryClient = useQueryClient();
   const [dialog, setDialog] = React.useState<{ open: boolean; node?: Node }>({ open: false });
+  const [installOpen, setInstallOpen] = React.useState(false);
   const [deleteTarget, setDeleteTarget] = React.useState<Node | null>(null);
   const query = useQuery({ queryKey: ['nodes'], queryFn: nodesApi.list, refetchInterval: 20_000 });
   const nodes = query.data ?? [];
@@ -44,7 +45,7 @@ export default function NodesPage() {
       <PageHeader
         title="Nodes"
         description="VPS nodes running the Cloud Panel agent. Heartbeats, CPU, memory, disk and container state are reported by real agents and never simulated."
-        actions={<><Button variant="secondary" onClick={() => void query.refetch()}><RefreshCw className={query.isFetching ? 'animate-spin' : ''} /> Refresh</Button><Button onClick={() => setDialog({ open: true })}><Plus /> Add node</Button></>}
+        actions={<><Button variant="secondary" onClick={() => void query.refetch()}><RefreshCw className={query.isFetching ? 'animate-spin' : ''} /> Refresh</Button><Button variant="secondary" onClick={() => setInstallOpen(true)}><Terminal /> One-Command Install</Button><Button onClick={() => setDialog({ open: true })}><Plus /> Add node</Button></>}
       />
 
       {query.isLoading ? <CardsSkeleton count={3} /> : query.error ? <ErrorState error={query.error} onRetry={() => void query.refetch()} /> : nodes.length === 0 ? (
@@ -116,6 +117,7 @@ export default function NodesPage() {
       )}
 
       <NodeDialog open={dialog.open} node={dialog.node} onOpenChange={(open) => setDialog((s) => ({ ...s, open }))} onSaved={() => { invalidate(); setDialog({ open: false }); }} />
+      <InstallNodeDialog open={installOpen} onOpenChange={setInstallOpen} />
       <ConfirmDialog open={Boolean(deleteTarget)} onOpenChange={(open) => !open && setDeleteTarget(null)} title={`Remove ${deleteTarget?.name}?`} description="Removing a node only removes it from the panel. The agent keeps running on the VPS until you stop it. Nodes hosting projects, game servers or databases cannot be removed." confirmLabel="Remove node" loading={remove.isPending} onConfirm={() => deleteTarget && remove.mutate(deleteTarget)} />
     </div>
   );
@@ -133,6 +135,32 @@ function NodeDialogContent({ node, onOpenChange, onSaved }: { node?: Node; onOpe
     roles: (node?.roles as NodeRole[]) || ['web', 'game', 'database', 'general'], public_ip: String(node?.labels?.public_ip || ''), is_local: Boolean(node?.is_local), maintenance_mode: Boolean(node?.maintenance_mode),
   }));
   const [saving, setSaving] = React.useState(false);
+  const [pasteOpen, setPasteOpen] = React.useState(false);
+  const [pasteJson, setPasteJson] = React.useState('');
+
+  const applyConnectionJson = () => {
+    try {
+      const parsed = JSON.parse(pasteJson) as Record<string, unknown>;
+      const roles = Array.isArray(parsed.roles)
+        ? parsed.roles.filter((r): r is NodeRole => ['web', 'game', 'database', 'general'].includes(String(r)))
+        : undefined;
+      setForm((f) => ({
+        ...f,
+        name: typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : f.name,
+        agent_url: typeof parsed.agent_url === 'string' && parsed.agent_url.trim() ? parsed.agent_url.trim() : f.agent_url,
+        agent_token: typeof parsed.agent_token === 'string' && parsed.agent_token.trim() ? parsed.agent_token.trim() : f.agent_token,
+        public_ip: typeof parsed.public_ip === 'string' ? parsed.public_ip.trim() : f.public_ip,
+        location: typeof parsed.location === 'string' ? parsed.location.trim() : f.location,
+        roles: roles && roles.length > 0 ? roles : f.roles,
+        is_local: false,
+      }));
+      setPasteOpen(false);
+      setPasteJson('');
+      toast.success('Connection details imported from install-node.sh output');
+    } catch {
+      toast.error('Invalid JSON — paste the JSON block printed at the end of install-node.sh');
+    }
+  };
 
   const toggleRole = (role: NodeRole) => setForm((f) => ({ ...f, roles: f.roles.includes(role) ? f.roles.filter((r) => r !== role) : [...f.roles, role] }));
 
@@ -154,6 +182,20 @@ function NodeDialogContent({ node, onOpenChange, onSaved }: { node?: Node; onOpe
       <DialogContent size="lg">
         <DialogHeader><DialogTitle>{node ? `Edit ${node.name}` : 'Add a node'}</DialogTitle><DialogDescription>The agent should only be reachable over your private network or a VPN. It authenticates every request with HMAC-SHA256 using the shared token.</DialogDescription></DialogHeader>
         <DialogBody className="space-y-4">
+          {!node ? (
+            <div className="rounded-xl border border-border bg-surface-2/40 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs text-muted-foreground">Ran <code className="font-mono text-foreground">install-node.sh</code> manually on your VPS? Paste its JSON output to auto-fill every field.</span>
+                <Button type="button" size="xs" variant="secondary" onClick={() => setPasteOpen((v) => !v)}><ClipboardPaste className="size-3.5" /> {pasteOpen ? 'Hide JSON box' : 'Quick Paste JSON'}</Button>
+              </div>
+              {pasteOpen ? (
+                <div className="mt-3 space-y-2">
+                  <Textarea rows={5} className="font-mono text-xs" placeholder='{"name":"vps-02","agent_url":"http://100.64.0.5:9090","agent_token":"...","public_ip":"203.0.113.10"}' value={pasteJson} onChange={(e) => setPasteJson(e.target.value)} />
+                  <div className="flex justify-end"><Button type="button" size="xs" disabled={!pasteJson.trim()} onClick={applyConnectionJson}>Apply connection JSON</Button></div>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Node name" htmlFor="node-name" required><Input id="node-name" placeholder="hetzner-fsn1" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
             <Field label="Location" htmlFor="node-location" hint="Optional. Shown in the dashboard, e.g. Falkenstein, DE."><Input id="node-location" placeholder="Falkenstein, DE" value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} /></Field>
@@ -168,6 +210,141 @@ function NodeDialogContent({ node, onOpenChange, onSaved }: { node?: Node; onOpe
           </div>
         </DialogBody>
         <DialogFooter><Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button><Button loading={saving} onClick={() => void save()}><Server /> {node ? 'Save changes' : 'Add node & test connection'}</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function InstallNodeDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+  const [form, setForm] = React.useState({
+    name: '',
+    location: '',
+    repo_url: '',
+    panel_ip: '',
+    roles: ['web', 'game', 'database', 'general'] as NodeRole[],
+    tailscale: false,
+    allow_public_agent: false,
+    ttl_minutes: '30',
+  });
+  const [showAdvanced, setShowAdvanced] = React.useState(false);
+  const [result, setResult] = React.useState<NodeJoinTokenResponse | null>(null);
+  const [loading, setLoading] = React.useState(false);
+
+  const toggleRole = (role: NodeRole) =>
+    setForm((f) => ({ ...f, roles: f.roles.includes(role) ? f.roles.filter((r) => r !== role) : [...f.roles, role] }));
+
+  const generate = async () => {
+    setLoading(true);
+    try {
+      const origin = typeof window !== 'undefined' ? window.location.origin : undefined;
+      const res = await nodesApi.createJoinToken({
+        name: form.name.trim() || null,
+        location: form.location.trim() || null,
+        repo_url: form.repo_url.trim() || null,
+        panel_ip: form.panel_ip.trim() || null,
+        panel_url: origin,
+        roles: form.roles.length > 0 ? form.roles : ['web', 'game', 'database', 'general'],
+        tailscale: form.tailscale,
+        allow_public_agent: form.allow_public_agent,
+        ttl_minutes: Number(form.ttl_minutes) || 30,
+      });
+      setResult(res.data);
+      toast.success('1-line VPS installer ready', { description: res.message });
+    } catch (error) {
+      toast.error(errorText(error));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => { if (!next) { setResult(null); setShowAdvanced(false); } onOpenChange(next); }}>
+      <DialogContent size="lg">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2"><Terminal className="size-4 text-primary" /> One-Command VPS Node Installer</DialogTitle>
+          <DialogDescription>No Git repo, no Docker Hub, and no manual tokens required. Paste a single short command on any fresh Ubuntu/Debian VPS — it downloads the agent directly from this panel, generates a random 64-char token, and auto-connects the node.</DialogDescription>
+        </DialogHeader>
+        <DialogBody className="space-y-4">
+          {!result ? (
+            <>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="Node name (optional)" htmlFor="inst-name" hint="Leave empty to use the VPS hostname automatically."><Input id="inst-name" placeholder="vps-sg-02" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
+                <Field label="Location (optional)" htmlFor="inst-loc" hint="Shown in the dashboard, e.g. Singapore, SG."><Input id="inst-loc" placeholder="Singapore, SG" value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} /></Field>
+              </div>
+              <div>
+                <p className="mb-2 text-[13px] font-medium">Node roles</p>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {NODE_ROLES.map((role) => (
+                    <label key={role.value} className={cn('flex cursor-pointer items-start gap-2.5 rounded-xl border p-2.5 transition-colors', form.roles.includes(role.value) ? 'border-primary/35 bg-primary/[0.05]' : 'border-border bg-surface/40')}>
+                      <Checkbox checked={form.roles.includes(role.value)} onCheckedChange={() => toggleRole(role.value)} />
+                      <span><span className="block text-xs font-medium">{role.label}</span><span className="block text-[11px] text-muted-foreground">{role.description}</span></span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface/50 p-3">
+                  <span><span className="block text-xs font-medium">Install Tailscale VPN</span><span className="block text-[11px] text-muted-foreground">Recommended for private agent networking</span></span>
+                  <Switch checked={form.tailscale} onCheckedChange={(v) => setForm({ ...form, tailscale: v })} />
+                </label>
+                <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface/50 p-3">
+                  <span><span className="block text-xs font-medium">Open port 9090 in UFW</span><span className="block text-[11px] text-muted-foreground">Only if panel IP is dynamic (no VPN)</span></span>
+                  <Switch checked={form.allow_public_agent} onCheckedChange={(v) => setForm({ ...form, allow_public_agent: v })} />
+                </label>
+              </div>
+              <button type="button" onClick={() => setShowAdvanced((v) => !v)} className="flex items-center gap-1.5 text-xs font-medium text-primary transition-colors hover:text-primary/80">
+                <Settings2 className="size-3.5" /> {showAdvanced ? 'Hide' : 'Show'} advanced options (Panel IP, custom Git repo, expiry)
+              </button>
+              {showAdvanced ? (
+                <div className="grid gap-4 rounded-xl border border-border bg-surface-2/30 p-4 sm:grid-cols-2">
+                  <Field label="Panel VPS IP (for UFW firewall)" htmlFor="inst-panel-ip" hint="Auto-detected from Panel URL/settings when empty."><Input id="inst-panel-ip" className="font-mono text-[12.5px]" placeholder="203.0.113.5" value={form.panel_ip} onChange={(e) => setForm({ ...form, panel_ip: e.target.value })} /></Field>
+                  <Field label="Join link expiry (minutes)" htmlFor="inst-ttl"><Input id="inst-ttl" type="number" min={5} max={1440} value={form.ttl_minutes} onChange={(e) => setForm({ ...form, ttl_minutes: e.target.value })} /></Field>
+                  <Field label="Custom Git Repo URL (optional)" htmlFor="inst-repo" className="sm:col-span-2" hint="Leave empty — the VPS automatically downloads the agent source directly from this Cloud Panel server.">
+                    <Input id="inst-repo" className="font-mono text-[12.5px]" placeholder="Not needed (downloaded directly from panel)" value={form.repo_url} onChange={(e) => setForm({ ...form, repo_url: e.target.value })} />
+                  </Field>
+                </div>
+              ) : null}
+            </>
+          ) : (
+            <div className="space-y-4">
+              <div className="flex items-start gap-3 rounded-xl border border-success/25 bg-success/[0.06] p-3.5 text-xs leading-relaxed">
+                <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-success" />
+                <div>
+                  <p className="font-semibold text-foreground">Copy &amp; paste this 1 line on your new VPS</p>
+                  <p className="mt-0.5 text-muted-foreground">No Git repo or flags needed. The script downloads the agent bundle from this panel, installs Docker + Traefik + UFW, generates a random 64-char token, prints all connection details &amp; JSON, and auto-connects the node. Expires {relativeTime(result.expires_at)}.</p>
+                </div>
+              </div>
+              <div className="rounded-xl border border-border bg-[#07080d] p-4">
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">Run as root on your Ubuntu / Debian VPS</span>
+                  <CopyButton value={result.command} label="Copy command" size="sm" className="h-7 text-slate-300 hover:bg-white/[0.08] hover:text-white" />
+                </div>
+                <pre className="whitespace-pre-wrap break-all font-mono text-[12.5px] leading-relaxed text-emerald-300">{result.command}</pre>
+              </div>
+              <div className="rounded-xl border border-border bg-surface-2/40 p-3.5 text-xs leading-relaxed text-muted-foreground">
+                <p className="font-medium text-foreground">What happens automatically:</p>
+                <ul className="mt-1 space-y-1">
+                  <li>• Pulls the agent source directly from this Cloud Panel server (no Git repo or Docker Hub needed).</li>
+                  <li>• Generates a random 64-character token, prints all connection details &amp; JSON, and saves <code className="font-mono text-foreground">/opt/cloud-panel-node/connection-info.json</code>.</li>
+                  <li>• Auto-registers the node right onto this <span className="font-medium text-foreground">Nodes</span> page (refresh after ~1–2 minutes).</li>
+                </ul>
+              </div>
+            </div>
+          )}
+        </DialogBody>
+        <DialogFooter>
+          {!result ? (
+            <>
+              <Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
+              <Button loading={loading} onClick={() => void generate()}><Terminal /> Generate 1-Line Command</Button>
+            </>
+          ) : (
+            <>
+              <Button variant="secondary" onClick={() => setResult(null)}>Generate another</Button>
+              <Button onClick={() => onOpenChange(false)}>Done</Button>
+            </>
+          )}
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

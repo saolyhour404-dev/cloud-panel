@@ -4,7 +4,9 @@ return [
     'name' => env('PANEL_NAME', 'Cloud Panel'),
     'url' => env('PANEL_URL', env('APP_URL', 'http://localhost:3000')),
     'internal_domain' => env('PANEL_INTERNAL_DOMAIN'), // e.g. internal.example.test for local dev domains
-    'default_domain' => env('PANEL_DEFAULT_DOMAIN'),   // e.g. example.com so app.project.example.com can be offered
+    'default_domain' => env('PANEL_DEFAULT_DOMAIN'),   // e.g. apps.example.com for automatic project subdomains
+    'auto_domain_enabled' => filter_var(env('PANEL_AUTO_DOMAIN_ENABLED', true), FILTER_VALIDATE_BOOLEAN),
+    'auto_domain_sslip_fallback' => filter_var(env('PANEL_AUTO_DOMAIN_SSLIP_FALLBACK', true), FILTER_VALIDATE_BOOLEAN),
     'acme_email' => env('ACME_EMAIL'),
     'traefik_network' => env('TRAEFIK_NETWORK', 'cloud-panel'),
     'backup_disk' => env('BACKUP_DISK', 'backups'),

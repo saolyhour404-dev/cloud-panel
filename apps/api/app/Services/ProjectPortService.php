@@ -73,10 +73,10 @@ class ProjectPortService
 
         $projects = Project::query()
             ->when($ignoreProjectId, fn ($q) => $q->where('id', '!=', $ignoreProjectId))
-            ->get(['id', 'name', 'node_id', 'host_port', 'sftp_port']);
+            ->get(['id', 'name', 'node_id', 'host_port', 'expose_host_port', 'sftp_port']);
 
         foreach ($projects as $project) {
-            if ($project->host_port) {
+            if ($project->host_port && $project->expose_host_port !== false) {
                 $used[(int) $project->host_port] ??= "project {$project->name}";
             }
             if ($project->sftp_port) {
@@ -144,6 +144,9 @@ class ProjectPortService
 
     public function directUrl(Project $project, ?string $fallback = null): ?string
     {
+        if ($project->expose_host_port === false) {
+            return null;
+        }
         $port = $project->host_port ? (int) $project->host_port : null;
         $host = $this->publicHost($project, $fallback);
         if (! $port || ! $host) {

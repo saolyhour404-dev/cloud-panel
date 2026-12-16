@@ -23,6 +23,8 @@ class SettingsService
             'panel_name' => config('panel.name'),
             'panel_url' => config('panel.url'),
             'default_domain' => config('panel.default_domain'),
+            'auto_domain_enabled' => (bool) config('panel.auto_domain_enabled', true),
+            'auto_domain_sslip_fallback' => (bool) config('panel.auto_domain_sslip_fallback', true),
             'internal_domain' => config('panel.internal_domain'),
             'acme_email' => config('panel.acme_email'),
             'traefik_network' => config('panel.traefik_network'),
