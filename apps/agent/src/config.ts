@@ -1,3 +1,4 @@
+import os from 'node:os';
 import path from 'node:path';
 
 export type AgentConfig = {
@@ -19,12 +20,21 @@ export type AgentConfig = {
   traefikNetwork: string;
   traefikContainer: string;
   buildTimeoutMs: number;
+  buildCpuLimit: number;
+  firewallEnabled: boolean;
 };
 
 function intEnv(name: string, fallback: number): number {
   const raw = process.env[name];
   if (!raw) return fallback;
   const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function floatEnv(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (!raw) return fallback;
+  const parsed = Number.parseFloat(raw);
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
@@ -50,6 +60,11 @@ export function loadConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
     traefikNetwork: process.env.TRAEFIK_NETWORK || 'cloud-panel',
     traefikContainer: process.env.AGENT_TRAEFIK_CONTAINER || 'cp-traefik',
     buildTimeoutMs: intEnv('AGENT_BUILD_TIMEOUT_MS', 30 * 60 * 1000),
+    // Docker builds are CPU-bound (npm/composer/Go). Allow up to 75% of cores
+    // (capped between 1 and 4 by default) so builds stay fast without starving live apps.
+    buildCpuLimit: Math.max(0, floatEnv('AGENT_BUILD_CPU_LIMIT', Math.max(1, Math.min(Math.floor(os.cpus().length * 0.75) || 1, 4)))),
+    // Open/close published workload ports in the host firewall (UFW or firewalld) automatically.
+    firewallEnabled: !['0', 'false', 'off', 'no'].includes(String(process.env.AGENT_FIREWALL_ENABLED ?? 'true').trim().toLowerCase()),
     ...overrides,
   };
 }

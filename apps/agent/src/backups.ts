@@ -1,9 +1,9 @@
 import crypto from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { createReadStream, createWriteStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import tar from 'tar-stream';
-import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import type { Response } from 'express';
 import type Docker from 'dockerode';
 import type { DockerService } from './docker.js';
@@ -48,6 +48,7 @@ export class BackupService {
   private async runOneShot(name: string, cmd: string[], binds: string[], timeoutMs = 30 * 60 * 1000): Promise<string> {
     await this.ensureHelperImage();
     let container: Docker.Container | null = null;
+    let timer: NodeJS.Timeout | undefined;
     try {
       container = await this.docker.createContainer({
         name,
@@ -58,7 +59,15 @@ export class BackupService {
         Labels: { 'cloud-panel.managed': 'true', 'cloud-panel.helper': 'backup' },
       });
       await container.start();
-      const wait = (await container.wait()) as { StatusCode?: number };
+      const waitPromise = container.wait() as Promise<{ StatusCode?: number }>;
+      void waitPromise.catch(() => undefined);
+      const wait = await Promise.race([
+        waitPromise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new DockerOperationError(`Backup helper timed out after ${Math.round(timeoutMs / 1000)}s`, '', 504)), timeoutMs);
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
       const raw = (await container.logs({ stdout: true, stderr: true })) as unknown as Buffer;
       const logs = raw.toString('utf8').slice(-8000);
       if ((wait.StatusCode ?? 1) !== 0) {
@@ -66,6 +75,7 @@ export class BackupService {
       }
       return logs;
     } finally {
+      if (timer) clearTimeout(timer);
       if (container) {
         try {
           await container.remove({ force: true });
@@ -119,48 +129,71 @@ export class BackupService {
 
     try {
       await this.withStagingHelper(async (container, stagingName) => {
-        let archive: NodeJS.ReadableStream;
         try {
-          archive = await container.getArchive({ path: `/backup/${filename}` });
-        } catch (error) {
-          throw new HttpError(500, `Unable to read staged backup archive: ${errorMessage(error)}`);
-        }
-        await new Promise<void>((resolve, reject) => {
-          const extract = tar.extract();
-          let found = false;
-          extract.on('entry', (header, stream, next) => {
-            if (header.type === 'file' && !found) {
-              found = true;
-              res.status(200);
-              res.setHeader('Content-Type', 'application/gzip');
-              res.setHeader('Content-Length', String(header.size));
-              res.setHeader('X-Backup-Filename', filename);
-              stream.pipe(res);
-              res.on('finish', () => {
+          let archive: NodeJS.ReadableStream;
+          try {
+            archive = await container.getArchive({ path: `/backup/${filename}` });
+          } catch (error) {
+            throw new HttpError(500, `Unable to read staged backup archive: ${errorMessage(error)}`);
+          }
+          await new Promise<void>((resolve, reject) => {
+            const extract = tar.extract();
+            let found = false;
+            let settled = false;
+            const settle = (err?: unknown) => {
+              if (settled) return;
+              settled = true;
+              if (err) reject(err);
+              else resolve();
+            };
+            extract.on('entry', (header, stream, next) => {
+              if (header.type === 'file' && !found) {
+                found = true;
+                let advanced = false;
+                const advance = () => {
+                  if (advanced) return;
+                  advanced = true;
+                  next();
+                };
+                res.status(200);
+                res.setHeader('Content-Type', 'application/gzip');
+                res.setHeader('Content-Length', String(header.size));
+                res.setHeader('X-Backup-Filename', filename);
+                stream.pipe(res);
+                res.once('finish', () => {
+                  advance();
+                  settle();
+                });
+                res.once('close', () => {
+                  if (!res.writableEnded) {
+                    (archive as { destroy?: () => void }).destroy?.();
+                    extract.destroy();
+                  }
+                  advance();
+                  settle();
+                });
+                stream.on('error', (e) => {
+                  advance();
+                  settle(e);
+                });
+              } else {
+                stream.resume();
                 next();
-                resolve();
-              });
-              res.on('close', () => {
-                next();
-                resolve();
-              });
-              stream.on('error', reject);
-            } else {
-              stream.resume();
-              next();
-            }
+              }
+            });
+            extract.on('finish', () => {
+              if (!found) settle(new HttpError(500, 'Backup archive was empty'));
+            });
+            extract.on('error', settle);
+            archive.on('error', settle);
+            archive.pipe(extract);
           });
-          extract.on('finish', () => {
-            if (!found) reject(new HttpError(500, 'Backup archive was empty'));
-          });
-          extract.on('error', reject);
-          archive.on('error', reject);
-          archive.pipe(extract);
-        });
-        try {
-          await this.dockerService.exec(stagingName, ['rm', '-f', `/backup/${filename}`]);
-        } catch {
-          // cleanup handled by daily prune command
+        } finally {
+          try {
+            await this.dockerService.exec(stagingName, ['rm', '-f', `/backup/${filename}`]);
+          } catch {
+            // cleanup handled by daily prune command
+          }
         }
       });
     } catch (error) {
@@ -178,28 +211,16 @@ export class BackupService {
 
     await this.withStagingHelper(async (container) => {
       // putArchive expects a tar containing the archive file, not the raw archive itself.
+      // Stream directly to disk with explicit size so tar-stream never throws Size mismatch
+      // or buffers the entire archive in RAM.
       const tarFile = path.join(path.dirname(uploadPath), `${filename}.wrapper.tar`);
       const pack = tar.pack();
-      await new Promise<void>((resolve, reject) => {
-        const chunks: Buffer[] = [];
-        pack.on('data', (c: unknown) => chunks.push(Buffer.from(c as Uint8Array)));
-        pack.on('end', async () => {
-          try {
-            await fs.writeFile(tarFile, Buffer.concat(chunks));
-            resolve();
-          } catch (e) {
-            reject(e);
-          }
-        });
-        pack.on('error', reject);
-        const source = createReadStream(uploadPath);
-        const entry = pack.entry({ name: filename, type: 'file' });
-        source.on('error', reject);
-        entry.on('error', reject);
-        entry.on('finish', () => pack.finalize());
-        source.pipe(entry);
-      });
+      const entry = pack.entry({ name: filename, type: 'file', size: stat.size });
+      const writePackPromise = pipeline(pack, createWriteStream(tarFile, { mode: 0o600 }));
       try {
+        await pipeline(createReadStream(uploadPath), entry);
+        pack.finalize();
+        await writePackPromise;
         await container.putArchive(createReadStream(tarFile), { path: '/backup' });
       } finally {
         await fs.rm(tarFile, { force: true }).catch(() => undefined);

@@ -10,9 +10,15 @@ use App\Models\Project;
 use App\Models\ProjectDeployment;
 use App\Models\RuntimeTemplate;
 use App\Services\ActivityLogger;
+use App\Services\AddonService;
+use App\Services\Agent\AgentClient;
+use App\Services\Agent\AgentException;
 use App\Services\DeploymentService;
 use App\Services\ProjectLifecycleService;
+use App\Services\ProjectPortService;
+use App\Services\ProjectSftpService;
 use App\Services\RuntimeService;
+use App\Exceptions\OperationException;
 use App\Services\Security\SsrfGuard;
 use App\Services\SourceManager;
 use Illuminate\Http\JsonResponse;
@@ -31,11 +37,13 @@ class ProjectController extends Controller
         private readonly ProjectLifecycleService $lifecycle,
         private readonly RuntimeService $runtimes,
         private readonly SourceManager $sources,
+        private readonly ProjectSftpService $sftp,
+        private readonly ProjectPortService $ports,
     ) {}
 
     public function index(Request $request): JsonResponse
     {
-        $query = Project::with(['node:id,name,status,location', 'activeDeployment', 'latestDeployment'])->withCount('domains');
+        $query = Project::with(['node:id,name,status,location,labels,hostname', 'activeDeployment', 'latestDeployment'])->withCount('domains');
         if ($search = trim((string) $request->query('search', ''))) {
             $query->where(fn ($q) => $q->where('name', 'like', "%{$search}%")->orWhere('slug', 'like', "%{$search}%")->orWhere('description', 'like', "%{$search}%"));
         }
@@ -52,6 +60,7 @@ class ProjectController extends Controller
         $paginator->getCollection()->each(function (Project $project) {
             $project->activeDeployment?->makeHidden('build_logs');
             $project->latestDeployment?->makeHidden('build_logs');
+            $this->appendDirectAccess($project);
         });
         $this->attachStats($paginator->getCollection());
 
@@ -67,11 +76,15 @@ class ProjectController extends Controller
             'image' => 'image',
             'dockerfile' => 'dockerfile',
             'docker_compose' => 'docker_compose',
-            default => $runtime,
+            // These runtimes are bound to their own deployment method; never keep
+            // one selected for a git/ZIP project (it has no generated Dockerfile).
+            default => in_array($runtime, ['image', 'dockerfile', 'docker_compose'], true) ? 'auto' : $runtime,
         };
 
         $repoUrl = $this->normalizeRepoUrl($method, $data['repo_url'] ?? null);
         $template = RuntimeTemplate::where('slug', $runtime)->first();
+        $addons = AddonService::normalize($data['addons'] ?? []);
+        $this->assertAddonsSupported($addons, $method, $runtime, $template);
         $slug = $this->uniqueSlug($data['name']);
         $port = $data['port'] ?? $template?->default_port ?? ($runtime === 'image' ? 80 : 3000);
         $healthPath = array_key_exists('health_path', $data) ? $data['health_path'] : $template?->health_path;
@@ -92,12 +105,14 @@ class ProjectController extends Controller
 
         $buildConfig = $this->sanitizeBuildConfig($data['build_config'] ?? []);
         $registryPassword = isset($data['build_config']['registry_password']) ? (string) $data['build_config']['registry_password'] : null;
+        $node = null;
         if (isset($data['node_id'])) {
             $node = Node::find($data['node_id']);
             if (! $node || ! $node->isHealthy()) {
                 throw ValidationException::withMessages(['node_id' => ['The selected node is not online or is in maintenance mode.']]);
             }
         }
+        $hostPort = $this->resolveHostPort($data['host_port'] ?? null, $node, null);
 
         $project = Project::create([
             'name' => trim($data['name']),
@@ -113,9 +128,11 @@ class ProjectController extends Controller
             'source_token' => $data['source_token'] ?? null,
             'registry_password' => $registryPassword ?: null,
             'build_config' => $buildConfig,
+            'addons' => $addons,
             'start_command' => $data['start_command'] ?? null,
             'working_directory' => $data['working_directory'] ?? null,
             'port' => (int) $port,
+            'host_port' => $hostPort,
             'health_path' => $healthPath === '' ? null : $healthPath,
             'health_check_grace_seconds' => $data['health_check_grace_seconds'] ?? 60,
             'cpu_limit' => $data['cpu_limit'] ?? 1,
@@ -142,12 +159,15 @@ class ProjectController extends Controller
             ]);
         }
 
-        ActivityLogger::log('project.created', "Project {$project->name} created", $project, ['runtime' => $runtime, 'deployment_method' => $method]);
+        ActivityLogger::log('project.created', "Project {$project->name} created", $project, ['runtime' => $runtime, 'deployment_method' => $method, 'addons' => $addons]);
         if (in_array($method, ['zip', 'local'], true) && $request->hasFile('source')) {
             $this->storeUploadedZip($request, $project);
+            if ($project->source_archive_path) {
+                $this->deployments->syncArchiveToVolume($project->fresh(), $project->source_archive_path);
+            }
         }
 
-        return response()->json(['data' => $this->detail($project)], 201);
+        return response()->json(['data' => $this->detail($project->fresh())], 201);
     }
 
     public function show(Project $project): JsonResponse
@@ -159,19 +179,26 @@ class ProjectController extends Controller
     {
         $data = $this->validateProject($request, false);
         $method = $data['deployment_method'] ?? $project->deployment_method;
-        $runtime = $data['runtime'] ?? $project->runtime;
 
-        if (isset($data['deployment_method'])) {
-            if (! in_array($project->status, ['draft', 'stopped', 'failed'], true)) {
-                throw ValidationException::withMessages(['deployment_method' => ['Stop the project before changing its deployment method.']]);
-            }
-            $runtime = match ($method) {
-                'image' => 'image',
-                'dockerfile' => 'dockerfile',
-                'docker_compose' => 'docker_compose',
-                default => ($data['runtime'] ?? ($project->runtime === 'auto' ? 'auto' : $project->runtime)),
-            };
+        if (isset($data['deployment_method']) && ! in_array($project->status, ['draft', 'stopped', 'failed'], true)) {
+            throw ValidationException::withMessages(['deployment_method' => ['Stop the project before changing its deployment method.']]);
         }
+        // Keep deployment method and runtime consistent in both directions: image/
+        // Dockerfile/Compose methods force their runtime, and those runtimes are
+        // never kept on a git/ZIP project (they have no generated Dockerfile).
+        $requestedRuntime = $data['runtime'] ?? $project->runtime;
+        $runtime = match (true) {
+            in_array($method, ['image', 'dockerfile', 'docker_compose'], true) => $method,
+            in_array($requestedRuntime, ['image', 'dockerfile', 'docker_compose'], true) => 'auto',
+            default => $requestedRuntime,
+        };
+        $addons = array_key_exists('addons', $data) ? AddonService::normalize($data['addons']) : $project->addonIds();
+        $targetTemplate = RuntimeTemplate::where('slug', $runtime)->first();
+        $this->assertAddonsSupported($addons, $method, $runtime, $targetTemplate);
+        if (array_key_exists('addons', $data)) {
+            $data['addons'] = $addons;
+        }
+        $targetNode = $project->node_id ? Node::find($project->node_id) : null;
         if (isset($data['node_id']) && $data['node_id'] !== $project->node_id) {
             if ($project->activeDeployment && $project->status === 'running') {
                 throw ValidationException::withMessages(['node_id' => ['Stop the project before moving it to a different node.']]);
@@ -179,6 +206,16 @@ class ProjectController extends Controller
             $node = Node::find($data['node_id']);
             if (! $node || ! $node->isHealthy()) {
                 throw ValidationException::withMessages(['node_id' => ['The selected node is not online or is in maintenance mode.']]);
+            }
+            $targetNode = $node;
+        }
+        if (array_key_exists('host_port', $data)) {
+            $data['host_port'] = $this->resolveHostPort($data['host_port'], $targetNode, $project->id);
+        } elseif (isset($data['node_id']) && $data['node_id'] !== $project->node_id && $project->host_port) {
+            try {
+                $this->ports->assertAvailable((int) $project->host_port, $targetNode, $project->id);
+            } catch (OperationException $e) {
+                throw ValidationException::withMessages(['host_port' => [$e->getMessage()]]);
             }
         }
         if (isset($data['repo_url']) || isset($data['deployment_method'])) {
@@ -227,15 +264,81 @@ class ProjectController extends Controller
 
     public function deploy(Request $request, Project $project): JsonResponse
     {
+        $meta = [];
         if ($request->hasFile('source')) {
             if (! in_array($project->deployment_method, ['zip', 'local'], true)) {
                 throw ValidationException::withMessages(['source' => ['Source archives can only be uploaded for ZIP or local (cloudctl) projects.']]);
             }
             $this->storeUploadedZip($request, $project);
+            if ($project->source_archive_path && $this->deployments->syncArchiveToVolume($project->fresh(), $project->source_archive_path)) {
+                $meta['skip_volume_sync'] = true;
+            }
         }
-        $deployment = $this->deployments->queue($project->fresh(), $request->user()?->name ?: 'panel');
+        $deployment = $this->deployments->queue($project->fresh(), $request->user()?->name ?: 'panel', $meta);
 
         return response()->json(['data' => $deployment->load('project:id,name,slug,runtime')], 202);
+    }
+
+    /**
+     * Export the project's Files volume and queue a deployment built from those
+     * edited files. Works for ZIP, local, Git, Dockerfile, and Compose projects.
+     */
+    public function deployFromFiles(Request $request, Project $project): JsonResponse
+    {
+        if ($project->deployment_method === 'image') {
+            throw ValidationException::withMessages(['files' => ['Prebuilt Docker image projects do not build from source files.']]);
+        }
+        $node = $project->node;
+        if (! $node || ! $node->isHealthy()) {
+            throw ValidationException::withMessages(['files' => ['This project has no healthy node assigned yet. Upload or deploy the project first.']]);
+        }
+
+        $dir = rtrim((string) config('panel.source_archive_root'), '/\\').DIRECTORY_SEPARATOR.$project->id;
+        File::ensureDirectoryExists($dir, 0775, true);
+        $target = $dir.DIRECTORY_SEPARATOR.'files-'.bin2hex(random_bytes(6)).'.tar.gz';
+
+        try {
+            $bytes = AgentClient::for($node)->exportVolumeTar($project->volumeName(), $target);
+            if ($bytes <= 0 || ! is_file($target)) {
+                @unlink($target);
+                throw ValidationException::withMessages(['files' => ['The Files volume is empty. Upload or deploy project files first.']]);
+            }
+            // Validate archive contents right away so an empty volume returns 422 instead of queuing a doomed build.
+            $this->sources->assertTarGzHasFiles($target);
+        } catch (ValidationException $e) {
+            throw $e;
+        } catch (OperationException $e) {
+            @unlink($target);
+            throw ValidationException::withMessages(['files' => [$e->getMessage()]]);
+        } catch (AgentException $e) {
+            @unlink($target);
+            throw ValidationException::withMessages(['files' => ['Unable to export project files from node agent: '.$e->getMessage()]]);
+        }
+
+        try {
+            $deployment = $this->deployments->queue($project->fresh(), $request->user()?->name ?: 'panel', [
+                'from_files' => true,
+                'source_archive_override' => $target,
+            ]);
+        } catch (\Throwable $e) {
+            @unlink($target);
+            throw $e;
+        }
+
+        if (in_array($project->deployment_method, ['zip', 'local'], true)) {
+            $project->update(['source_archive_path' => $target]);
+        }
+
+        ActivityLogger::log('project.deployed_from_files', "Deployment #{$deployment->number} queued from Files editor for {$project->name}", $project, [
+            'deployment_id' => $deployment->id,
+            'deployment_number' => $deployment->number,
+            'archive_bytes' => $bytes,
+        ]);
+
+        return response()->json([
+            'data' => $deployment->load('project:id,name,slug,runtime'),
+            'message' => "Deployment #{$deployment->number} queued from edited project files.",
+        ], 202);
     }
 
     public function rebuild(Request $request, Project $project): JsonResponse
@@ -295,14 +398,34 @@ class ProjectController extends Controller
         return $this->paginated($paginator);
     }
 
-    public function deploymentShow(Project $project, ProjectDeployment $deployment): JsonResponse
+    public function deploymentShow(Request $request, Project $project, ProjectDeployment $deployment): JsonResponse
     {
         if ($deployment->project_id !== $project->id) {
             abort(404);
         }
         $deployment->setAttribute('duration_seconds', $deployment->durationSeconds());
+        $logs = (string) ($deployment->build_logs ?? '');
+        $totalBytes = strlen($logs);
+        $offset = max(0, (int) $request->query('logs_offset', 0));
+        if ($offset > 0 && $offset <= $totalBytes) {
+            $deployment->setAttribute('build_logs', substr($logs, $offset));
+            $deployment->setAttribute('logs_offset', $offset);
+        } else {
+            $deployment->setAttribute('logs_offset', 0);
+        }
+        $deployment->setAttribute('logs_total_bytes', $totalBytes);
 
         return response()->json(['data' => $deployment->load('project:id,name,slug,runtime')]);
+    }
+
+    public function cancelDeployment(Request $request, Project $project, ProjectDeployment $deployment): JsonResponse
+    {
+        $cancelled = $this->deployments->cancel($project, $deployment, $request->user()?->name ?: 'panel');
+
+        return response()->json([
+            'data' => $cancelled->load('project:id,name,slug,runtime'),
+            'message' => "Deployment #{$cancelled->number} cancelled.",
+        ]);
     }
 
     public function allDeployments(Request $request): JsonResponse
@@ -384,6 +507,364 @@ class ProjectController extends Controller
         return response()->json(['data' => ['deleted' => true]]);
     }
 
+    public function importEnvironmentVariables(Request $request, Project $project): JsonResponse
+    {
+        $data = $request->validate([
+            'content' => ['required', 'string', 'max:262144'],
+            'overwrite' => ['sometimes', 'boolean'],
+            'auto_secret' => ['sometimes', 'boolean'],
+        ]);
+        $overwrite = (bool) ($data['overwrite'] ?? true);
+        $autoSecret = (bool) ($data['auto_secret'] ?? true);
+        $parsed = $this->parseDotEnv($data['content']);
+        if ($parsed === []) {
+            throw ValidationException::withMessages(['content' => ['No valid KEY=VALUE entries were found in the pasted .env text.']]);
+        }
+
+        $created = 0;
+        $updated = 0;
+        $skipped = 0;
+        $existing = $project->environmentVariables()->get()->keyBy('key');
+
+        foreach ($parsed as $key => $value) {
+            $isSecret = $autoSecret && (bool) preg_match('/(SECRET|PASSWORD|PASS|TOKEN|PRIVATE|API_KEY|APP_KEY|AUTH|CREDENTIAL|DSN|SIGNATURE)/i', $key);
+            $current = $existing->get($key);
+            if ($current) {
+                if (! $overwrite) {
+                    $skipped++;
+                    continue;
+                }
+                $current->update(['value' => $value, 'is_secret' => $current->is_secret || $isSecret]);
+                $updated++;
+            } else {
+                $project->environmentVariables()->create([
+                    'key' => $key,
+                    'value' => $value,
+                    'is_secret' => $isSecret,
+                    'build_time' => false,
+                ]);
+                $created++;
+            }
+        }
+
+        ActivityLogger::log('project.env_imported', "Bulk imported .env variables into {$project->name}", $project, [
+            'created' => $created,
+            'updated' => $updated,
+            'skipped' => $skipped,
+        ]);
+
+        return response()->json([
+            'data' => [
+                'created' => $created,
+                'updated' => $updated,
+                'skipped' => $skipped,
+                'total' => count($parsed),
+            ],
+            'message' => "Imported {$created} new, updated {$updated}".($skipped > 0 ? ", skipped {$skipped}" : '').' environment variable(s). Redeploy to apply.',
+        ]);
+    }
+
+    public function exportEnvironmentVariables(Request $request, Project $project): JsonResponse
+    {
+        $includeSecrets = $request->boolean('include_secrets', false);
+        $lines = [];
+        foreach ($project->environmentVariables()->orderBy('key')->get() as $v) {
+            $val = $v->is_secret && ! $includeSecrets ? '••••••••••••' : (string) $v->value;
+            if ($val !== '' && preg_match('/[\s#"\'\\\\]/', $val)) {
+                $val = '"'.str_replace(['\\', '"', "\n", "\r"], ['\\\\', '\"', '\n', ''], $val).'"';
+            }
+            $lines[] = "{$v->key}={$val}";
+        }
+        if ($includeSecrets) {
+            ActivityLogger::log('project.env_exported_with_secrets', "Environment variables including secrets exported for {$project->name}", $project, [
+                'count' => count($lines),
+            ]);
+        }
+
+        return response()->json([
+            'data' => [
+                'filename' => $project->slug.'.env',
+                'content' => implode("\n", $lines),
+                'count' => count($lines),
+            ],
+        ]);
+    }
+
+    /** @return array<string, string> */
+    protected function parseDotEnv(string $content): array
+    {
+        $result = [];
+        foreach (preg_split('/\r\n|\r|\n/', $content) ?: [] as $rawLine) {
+            $line = trim($rawLine);
+            if ($line === '' || str_starts_with($line, '#')) {
+                continue;
+            }
+            if (str_starts_with($line, 'export ')) {
+                $line = trim(substr($line, 7));
+            }
+            $pos = strpos($line, '=');
+            if ($pos === false) {
+                continue;
+            }
+            $key = trim(substr($line, 0, $pos));
+            if (! preg_match('/^[A-Za-z_][A-Za-z0-9_]{0,127}$/', $key)) {
+                continue;
+            }
+            $value = trim(substr($line, $pos + 1));
+            if (strlen($value) >= 2 && (($value[0] === '"' && str_ends_with($value, '"')) || ($value[0] === "'" && str_ends_with($value, "'")))) {
+                $quote = $value[0];
+                $value = substr($value, 1, -1);
+                if ($quote === '"') {
+                    $value = str_replace(['\n', '\r', '\"', '\\\\'], ["\n", "\r", '"', '\\'], $value);
+                }
+            } else {
+                // Strip inline comment preceded by whitespace for unquoted values.
+                $hashPos = strpos($value, ' #');
+                if ($hashPos !== false) {
+                    $value = rtrim(substr($value, 0, $hashPos));
+                }
+            }
+            $result[$key] = $value;
+        }
+
+        return $result;
+    }
+
+    // ---- SFTP drop folder -------------------------------------------------
+
+    public function enableSftp(Request $request, Project $project): JsonResponse
+    {
+        $data = $request->validate([
+            'sftp_port' => ['sometimes', 'nullable', 'integer', 'min:1024', 'max:65535'],
+        ]);
+        try {
+            $project = $this->sftp->enable($project, isset($data['sftp_port']) ? (int) $data['sftp_port'] : null);
+        } catch (\App\Exceptions\OperationException $e) {
+            throw ValidationException::withMessages(['sftp' => [$e->getMessage()]]);
+        }
+
+        return response()->json(['data' => $this->detail($project), 'message' => 'SFTP drop folder enabled. Files uploaded there appear in the Files tab.']);
+    }
+
+    public function revealSftp(Request $request, Project $project): JsonResponse
+    {
+        try {
+            $credentials = $this->sftp->credentials($project, $request);
+        } catch (\App\Exceptions\OperationException $e) {
+            throw ValidationException::withMessages(['sftp' => [$e->getMessage()]]);
+        }
+
+        return response()->json(['data' => $credentials]);
+    }
+
+    public function rotateSftp(Project $project): JsonResponse
+    {
+        try {
+            $project = $this->sftp->rotate($project);
+        } catch (\App\Exceptions\OperationException $e) {
+            throw ValidationException::withMessages(['sftp' => [$e->getMessage()]]);
+        }
+
+        return response()->json(['data' => $this->detail($project), 'message' => 'SFTP password rotated. Previous credentials no longer work.']);
+    }
+
+    public function disableSftp(Project $project): JsonResponse
+    {
+        try {
+            $project = $this->sftp->disable($project);
+        } catch (\App\Exceptions\OperationException $e) {
+            throw ValidationException::withMessages(['sftp' => [$e->getMessage()]]);
+        }
+
+        return response()->json(['data' => $this->detail($project), 'message' => 'SFTP drop folder disabled.']);
+    }
+
+    public function detectArchive(Request $request): JsonResponse
+    {
+        $request->validate(['source' => ['required', 'file', 'max:524288']]);
+        $file = $request->file('source');
+        if (! $file->isValid() || strtolower($file->getClientOriginalExtension()) !== 'zip') {
+            throw ValidationException::withMessages(['source' => ['Upload a valid .zip archive to detect its runtime.']]);
+        }
+        try {
+            $detected = $this->runtimes->detectFromZip($file->getRealPath());
+        } catch (OperationException $e) {
+            throw ValidationException::withMessages(['source' => [$e->getMessage()]]);
+        }
+
+        return response()->json(['data' => $detected]);
+    }
+
+    /**
+     * Auto-detect runtime, framework, build command, startup command, port, and health path
+     * from either a Git repository URL or an uploaded ZIP archive before creating a project.
+     */
+    public function detectSource(Request $request): JsonResponse
+    {
+        if ($request->hasFile('source')) {
+            return $this->detectArchive($request);
+        }
+
+        $data = $request->validate([
+            'deployment_method' => ['required', Rule::in(['github', 'gitlab', 'git', 'dockerfile', 'docker_compose'])],
+            'repo_url' => ['required', 'string', 'max:2048'],
+            'repo_branch' => ['sometimes', 'nullable', 'string', 'max:120', 'regex:/^[a-zA-Z0-9._\/-]*$/'],
+            'source_token' => ['sometimes', 'nullable', 'string', 'max:2000'],
+        ]);
+
+        $repoUrl = $this->normalizeRepoUrl($data['deployment_method'], $data['repo_url']);
+        if (! $repoUrl) {
+            throw ValidationException::withMessages(['repo_url' => ['Enter a valid repository URL.']]);
+        }
+        try {
+            SsrfGuard::assertPublicUrl($repoUrl, ['https', 'http']);
+        } catch (\Throwable $e) {
+            throw ValidationException::withMessages(['repo_url' => [$e->getMessage()]]);
+        }
+
+        $probeProject = new Project([
+            'deployment_method' => $data['deployment_method'],
+            'repo_url' => $repoUrl,
+            'repo_branch' => $data['repo_branch'] ?: 'main',
+            'source_token' => $data['source_token'] ?? null,
+        ]);
+        $probeProject->id = 'probe-'.bin2hex(random_bytes(4));
+
+        $workspace = null;
+        try {
+            $prepared = $this->sources->prepare($probeProject);
+            $workspace = $prepared['workspace'];
+            $detected = $this->runtimes->detect($workspace);
+            $template = RuntimeTemplate::where('slug', $detected['runtime'])->first();
+            $detected['default_port'] ??= $template?->default_port ?? 3000;
+            $detected['health_path'] ??= $template?->health_path ?? '/';
+            if (! empty($detected['is_worker'])) {
+                $detected['health_path'] = '';
+            }
+            $detected['default_version'] = $template?->default_version;
+            $detected['commit_sha'] = $prepared['commit_sha'] ?? null;
+
+            return response()->json(['data' => $detected]);
+        } catch (OperationException $e) {
+            throw ValidationException::withMessages(['repo_url' => [$e->getMessage()]]);
+        } finally {
+            if ($workspace) {
+                File::deleteDirectory(dirname($workspace));
+            }
+        }
+    }
+
+    /**
+     * Auto-detect runtime & startup command for an existing project from its configured
+     * Git repository or uploaded ZIP archive, and optionally apply the detected settings.
+     */
+    public function detectProject(Request $request, Project $project): JsonResponse
+    {
+        $apply = $request->boolean('apply', false);
+        $method = $project->deployment_method;
+
+        if ($method === 'image') {
+            return response()->json([
+                'data' => [
+                    'runtime' => 'image',
+                    'framework' => 'Prebuilt Docker image',
+                    'start_command' => $project->start_command,
+                    'effective_start_command' => $project->start_command ?: 'Docker image default CMD',
+                    'default_port' => $project->port,
+                    'health_path' => $project->health_path,
+                ],
+                'message' => 'Prebuilt Docker images use their own image CMD unless you set a custom start command.',
+            ]);
+        }
+
+        $workspace = null;
+        try {
+            if (in_array($method, ['zip', 'local'], true)) {
+                if (! $project->source_archive_path || ! is_file($project->source_archive_path)) {
+                    throw ValidationException::withMessages(['source' => ['Upload a ZIP archive first to auto-detect startup commands.']]);
+                }
+                if (str_ends_with(strtolower($project->source_archive_path), '.zip')) {
+                    $detected = $this->runtimes->detectFromZip($project->source_archive_path);
+                } else {
+                    $prepared = $this->sources->prepare($project);
+                    $workspace = $prepared['workspace'];
+                    $detected = $this->runtimes->detect($workspace);
+                    $template = RuntimeTemplate::where('slug', $detected['runtime'])->first();
+                    $detected['default_port'] ??= $template?->default_port ?? $project->port;
+                    $detected['health_path'] ??= $template?->health_path ?? '/';
+                    if (! empty($detected['is_worker'])) {
+                        $detected['health_path'] = '';
+                    }
+                    $detected['default_version'] = $template?->default_version;
+                }
+            } else {
+                $prepared = $this->sources->prepare($project);
+                $workspace = $prepared['workspace'];
+                $detected = $this->runtimes->detect($workspace);
+                $template = RuntimeTemplate::where('slug', $detected['runtime'])->first();
+                $detected['default_port'] ??= $template?->default_port ?? $project->port;
+                $detected['health_path'] ??= $template?->health_path ?? '/';
+                if (! empty($detected['is_worker'])) {
+                    $detected['health_path'] = '';
+                }
+                $detected['default_version'] = $template?->default_version;
+            }
+        } catch (OperationException $e) {
+            throw ValidationException::withMessages(['source' => [$e->getMessage()]]);
+        } finally {
+            if ($workspace) {
+                File::deleteDirectory(dirname($workspace));
+            }
+        }
+
+        $effectiveRuntime = $this->runtimes->resolveRuntime($project, $detected);
+        $resolvedStart = $this->runtimes->resolveStartCommand($project, $effectiveRuntime, $detected);
+        $detected['effective_start_command'] = $resolvedStart ?? ($detected['effective_start_command'] ?? null);
+
+        $update = ['detected_meta' => $detected];
+        if ($apply) {
+            if (! empty($detected['start_command'])) {
+                $update['start_command'] = $detected['start_command'];
+            } else {
+                // Container-managed runtimes (Laravel PHP-FPM, React/Vue/Static Nginx, Go) run image CMD.
+                $update['start_command'] = null;
+            }
+            if (! empty($detected['default_port']) && $project->status !== 'running') {
+                $update['port'] = (int) $detected['default_port'];
+            }
+            if (array_key_exists('health_path', $detected) && $detected['health_path'] !== null) {
+                $update['health_path'] = $detected['health_path'] === '' ? null : $detected['health_path'];
+            }
+            $buildConfig = $project->build_config ?? [];
+            if (! empty($detected['build_command'])) {
+                $buildConfig['build_command'] = $detected['build_command'];
+            }
+            if (! empty($detected['output_directory'])) {
+                $buildConfig['output_directory'] = $detected['output_directory'];
+            }
+            if (! empty($detected['package_manager'])) {
+                $buildConfig['package_manager'] = $detected['package_manager'];
+            }
+            $update['build_config'] = $buildConfig;
+        }
+        $project->update($update);
+
+        ActivityLogger::log('project.detected', "Auto-detected runtime and startup command for {$project->name}", $project, [
+            'runtime' => $detected['runtime'] ?? null,
+            'framework' => $detected['framework'] ?? null,
+            'start_command' => $detected['effective_start_command'] ?? null,
+            'applied' => $apply,
+        ]);
+
+        return response()->json([
+            'data' => $detected,
+            'project' => $this->detail($project->fresh()),
+            'message' => $apply
+                ? 'Auto-detected '.($detected['framework'] ?: $detected['runtime']).' and applied startup command. Redeploy to activate.'
+                : 'Auto-detected '.($detected['framework'] ?: $detected['runtime']).' ('.($detected['effective_start_command'] ?: 'runtime default').').',
+        ]);
+    }
+
     public function uploadSource(Request $request, Project $project): JsonResponse
     {
         if (! in_array($project->deployment_method, ['zip', 'local'], true)) {
@@ -391,7 +872,39 @@ class ProjectController extends Controller
         }
         $this->storeUploadedZip($request, $project);
 
-        return response()->json(['data' => ['uploaded' => true, 'size_bytes' => is_file($project->source_archive_path) ? filesize($project->source_archive_path) : 0]]);
+        $detected = null;
+        $filesSynced = false;
+        if ($project->source_archive_path && is_file($project->source_archive_path)) {
+            try {
+                $detected = $this->runtimes->detectFromZip($project->source_archive_path);
+                $project->update(['detected_meta' => $detected]);
+            } catch (\Throwable) {
+                // Detection is best-effort; full detection also runs during deployment.
+            }
+            $filesSynced = $this->deployments->syncArchiveToVolume($project->fresh(), $project->source_archive_path);
+        }
+
+        $deployment = null;
+        if ($request->boolean('deploy')) {
+            $deployment = $this->deployments->queue(
+                $project->fresh(),
+                $request->user()?->name ?: 'panel',
+                $filesSynced ? ['skip_volume_sync' => true] : [],
+            );
+        }
+
+        return response()->json([
+            'data' => [
+                'uploaded' => true,
+                'files_synced' => $filesSynced,
+                'size_bytes' => is_file($project->source_archive_path) ? filesize($project->source_archive_path) : 0,
+                'detected' => $detected,
+                'deployment' => $deployment?->load('project:id,name,slug,runtime'),
+            ],
+            'message' => $deployment
+                ? "Source uploaded and deployment #{$deployment->number} queued."
+                : ($filesSynced ? 'Source archive uploaded and synced to Files tab.' : 'Source archive uploaded.'),
+        ]);
     }
 
     // ---- helpers -------------------------------------------------------
@@ -434,10 +947,13 @@ class ProjectController extends Controller
             'image' => ['sometimes', 'nullable', 'string', 'max:300'],
             'source_token' => ['sometimes', 'nullable', 'string', 'max:2000'],
             'build_config' => ['sometimes', 'array'],
+            'addons' => ['sometimes', 'array', 'max:'.count(AddonService::ids())],
+            'addons.*' => ['string', 'distinct', Rule::in(AddonService::ids())],
             'start_command' => ['sometimes', 'nullable', 'string', 'max:4000'],
             'working_directory' => ['sometimes', 'nullable', 'string', 'max:512', 'regex:/^\/[a-zA-Z0-9._\/-]*$/'],
             'port' => ['sometimes', 'integer', 'min:1', 'max:65535'],
-            'health_path' => ['sometimes', 'nullable', 'string', 'max:255', 'regex:/^(\/[a-zA-Z0-9._~!$&\'()*+,;=:@%?\/-]*)?$/'],
+            'host_port' => ['sometimes', 'nullable', 'integer', 'min:1024', 'max:65535'],
+            'health_path' => ['sometimes', 'nullable', 'string', 'max:255', 'regex:/^(\/[a-zA-Z0-9._~\/+?=-]*)?$/'],
             'health_check_grace_seconds' => ['sometimes', 'integer', 'min:10', 'max:600'],
             'cpu_limit' => ['sometimes', 'numeric', 'min:0.1', 'max:64'],
             'memory_limit_mb' => ['sometimes', 'integer', 'min:64', 'max:262144'],
@@ -461,6 +977,27 @@ class ProjectController extends Controller
         }
 
         return $data;
+    }
+
+    /**
+     * Add-ons are injected into Dockerfiles generated by Cloud Panel. Projects
+     * that bring their own image definition manage their packages themselves.
+     */
+    protected function assertAddonsSupported(array $addons, string $method, string $runtime, ?RuntimeTemplate $template = null): void
+    {
+        if ($addons === []) {
+            return;
+        }
+        if (in_array($method, ['image', 'dockerfile', 'docker_compose'], true)) {
+            throw ValidationException::withMessages([
+                'addons' => ['Add-ons are only available for Cloud Panel-managed runtimes. Custom Dockerfile, Compose and prebuilt image projects install their own packages.'],
+            ]);
+        }
+        if (! AddonService::supportsRuntime($runtime, $template)) {
+            throw ValidationException::withMessages([
+                'addons' => ['Add-ons are not available for this runtime. Use a bot or server runtime such as Node.js, Python, PHP or Go.'],
+            ]);
+        }
     }
 
     protected function validateEnv(Request $request, bool $updating = false): array
@@ -493,7 +1030,7 @@ class ProjectController extends Controller
     protected function detail(Project $project): array
     {
         $project->load([
-            'node:id,name,status,location,labels',
+            'node:id,name,status,location,labels,hostname',
             'activeDeployment',
             'latestDeployment',
             'domains.certificate',
@@ -507,6 +1044,8 @@ class ProjectController extends Controller
         $this->attachStats(collect([$project]));
         $project->setAttribute('environment_variables', $project->environmentVariables->map(fn (EnvironmentVariable $v) => $this->envResponse($v))->values());
         $project->setAttribute('webhook_url', rtrim((string) config('panel.url'), '/').'/api/webhooks/github/'.$project->id);
+        $project->setAttribute('sftp_enabled', $project->sftp_username !== null && $project->sftp_password !== null && $project->sftp_port !== null);
+        $this->appendDirectAccess($project);
         $project->setRelation('environmentVariables', $project->environmentVariables->map(function (EnvironmentVariable $v) {
             $v->setAttribute('value', $v->is_secret ? '••••••••••••' : $v->value);
 
@@ -515,6 +1054,40 @@ class ProjectController extends Controller
         $project->makeHidden(['environmentVariables']);
 
         return $project->toArray();
+    }
+
+    protected function appendDirectAccess(Project $project): void
+    {
+        $fallback = app()->runningInConsole() ? null : request()->getHost();
+        $host = $this->ports->publicHost($project, $fallback);
+        $project->setAttribute('public_host', $host);
+        $project->setAttribute('direct_url', $project->host_port && $host ? 'http://'.$host.':'.$project->host_port : null);
+    }
+
+    protected function resolveHostPort(mixed $requested, ?Node $node, ?string $ignoreProjectId): int
+    {
+        $ownContainers = [];
+        if ($ignoreProjectId) {
+            $existing = Project::with('activeDeployment')->find($ignoreProjectId);
+            if ($existing?->activeDeployment?->container_name) {
+                $ownContainers[] = $existing->activeDeployment->container_name;
+            }
+            if ($existing?->sftp_container_name) {
+                $ownContainers[] = $existing->sftp_container_name;
+            }
+        }
+        try {
+            if ($requested !== null && $requested !== '') {
+                $port = (int) $requested;
+                $this->ports->assertAvailable($port, $node, $ignoreProjectId, $ownContainers);
+
+                return $port;
+            }
+
+            return $this->ports->allocate($node, $ignoreProjectId, $ownContainers);
+        } catch (OperationException $e) {
+            throw ValidationException::withMessages(['host_port' => [$e->getMessage()]]);
+        }
     }
 
     protected function attachStats($projects): void

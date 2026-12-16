@@ -169,6 +169,28 @@ class DomainController extends Controller
         if (array_key_exists('health_path', $data) && $data['health_path'] === '') {
             $data['health_path'] = null;
         }
+        $usernameProvided = array_key_exists('basic_auth_username', $data);
+        $passwordProvided = array_key_exists('basic_auth_password', $data);
+        if ($usernameProvided || $passwordProvided) {
+            $user = trim((string) ($data['basic_auth_username'] ?? ''));
+            $password = (string) ($data['basic_auth_password'] ?? '');
+            if ($user === '' || $password === '') {
+                throw ValidationException::withMessages(['basic_auth_password' => ['Enter both a username and a password to set Basic Auth credentials.']]);
+            }
+            if (! preg_match('/^[A-Za-z0-9._-]{1,64}$/', $user)) {
+                throw ValidationException::withMessages(['basic_auth_username' => ['Enter a valid Basic Auth username (letters, digits, dots, hyphens, underscores).']]);
+            }
+            $hash = password_hash($password, PASSWORD_BCRYPT);
+            $data['basic_auth_users'] = "{$user}:{$hash}";
+        }
+        unset($data['basic_auth_username'], $data['basic_auth_password']);
+        $willEnableBasicAuth = array_key_exists('basic_auth_enabled', $data)
+            ? (bool) $data['basic_auth_enabled']
+            : (bool) $domain->basic_auth_enabled;
+        $willHaveBasicAuthUsers = ! empty($data['basic_auth_users'] ?? $domain->basic_auth_users);
+        if ($willEnableBasicAuth && ! $willHaveBasicAuthUsers) {
+            throw ValidationException::withMessages(['basic_auth_password' => ['Set a Basic Auth username and password before enabling Basic Auth.']]);
+        }
         $domain->update($data);
         if ((bool) $domain->ssl_enabled !== $sslBefore) {
             if (! $domain->ssl_enabled) {
@@ -266,6 +288,223 @@ class DomainController extends Controller
         return response()->json(['data' => ['certificate' => $cert, 'domain' => $domain], 'message' => $message]);
     }
 
+    public function issueSsl(Domain $domain): JsonResponse
+    {
+        $result = $this->domains->issueCertificate($domain);
+        $cert = $result['certificate'];
+        $live = $result['live_ssl'];
+
+        $message = match (true) {
+            $cert?->status === 'active' || ($live['valid'] ?? false) => 'SSL certificate is issued and active.',
+            $cert?->status === 'internal' => 'Internal domains are served over HTTP without a public certificate.',
+            default => 'SSL certificate issuance requested. Traefik is completing the ACME challenge — verify again in a few moments.',
+        };
+
+        ActivityLogger::log('domain.ssl_issued', "SSL certificate requested for {$domain->host}", $domain, [
+            'status' => $cert?->status,
+            'live_valid' => (bool) ($live['valid'] ?? false),
+        ]);
+
+        return response()->json([
+            'data' => [
+                'certificate' => $cert,
+                'live_ssl' => $live,
+                'domain' => $this->detail($domain->fresh()),
+            ],
+            'message' => $message,
+        ]);
+    }
+
+    public function verifySsl(Domain $domain): JsonResponse
+    {
+        if (! $domain->ssl_enabled) {
+            return response()->json(['data' => ['certificate' => null, 'live_ssl' => null], 'message' => 'HTTPS is disabled for this domain.'], 422);
+        }
+
+        $sync = $this->domains->syncCertificates();
+        $live = $this->domains->verifyLiveSsl($domain->fresh(['certificate', 'project.node']));
+        $domain->refresh()->load('certificate');
+        $cert = $domain->certificate;
+
+        if ($live['valid'] ?? false) {
+            $message = "SSL verified! Valid certificate from ".($live['issuer'] ?: 'CA')." (".($live['days_remaining'] ?? '?')." days remaining).";
+        } elseif ($cert?->status === 'active') {
+            $message = 'Certificate is present in Traefik ACME storage, but live port 443 check reported: '.($live['error'] ?: 'unreachable');
+        } else {
+            $message = $live['error'] ?: 'SSL certificate is not active yet. Ensure DNS points here and ports 80/443 are open.';
+        }
+
+        return response()->json([
+            'data' => [
+                'certificate' => $cert,
+                'live_ssl' => $live,
+                'sync' => $sync,
+                'domain' => $this->detail($domain),
+            ],
+            'message' => $message,
+        ]);
+    }
+
+    public function toggle(Request $request, Domain $domain): JsonResponse
+    {
+        $data = $request->validate(['enabled' => ['required', 'boolean']]);
+        $domain = $this->domains->toggleStatus($domain, (bool) $data['enabled']);
+        $state = $data['enabled'] ? 'enabled' : 'paused';
+        ActivityLogger::log('domain.toggled', "Domain {$domain->host} {$state}", $domain, ['status' => $domain->status]);
+
+        return response()->json([
+            'data' => $this->detail($domain),
+            'message' => $data['enabled']
+                ? "Domain {$domain->host} enabled. Traefik routing is being applied."
+                : "Domain {$domain->host} paused. Traffic is no longer routed to this hostname.",
+        ]);
+    }
+
+    public function saveCustomSsl(Request $request, Domain $domain): JsonResponse
+    {
+        if ($request->boolean('clear')) {
+            $domain->update(['custom_ssl_cert' => null, 'custom_ssl_key' => null]);
+            $this->domains->refreshCertificate($domain->fresh());
+            if ($domain->project && $domain->status === 'active') {
+                $this->deployments->queueRoutingSync($domain->project);
+            }
+            ActivityLogger::log('domain.custom_ssl_cleared', "Custom SSL certificate removed for {$domain->host}", $domain);
+
+            return response()->json([
+                'data' => $this->detail($domain->fresh()),
+                'message' => 'Custom certificate removed. Domain reverted to automatic Let\'s Encrypt SSL.',
+            ]);
+        }
+
+        $data = $request->validate([
+            'certificate' => ['required', 'string', 'max:65536'],
+            'private_key' => ['required', 'string', 'max:65536'],
+        ]);
+
+        $certPem = trim($data['certificate']);
+        $keyPem = trim($data['private_key']);
+        $parsed = @openssl_x509_parse($certPem);
+        if (! is_array($parsed)) {
+            throw ValidationException::withMessages(['certificate' => ['Invalid PEM X.509 certificate. Paste the full -----BEGIN CERTIFICATE----- block.']]);
+        }
+        if (! @openssl_x509_check_private_key($certPem, $keyPem)) {
+            throw ValidationException::withMessages(['private_key' => ['The private key does not match the provided certificate or is invalid PEM.']]);
+        }
+
+        $validFrom = isset($parsed['validFrom_time_t']) ? \Illuminate\Support\Carbon::createFromTimestamp((int) $parsed['validFrom_time_t']) : now();
+        $validTo = isset($parsed['validTo_time_t']) ? \Illuminate\Support\Carbon::createFromTimestamp((int) $parsed['validTo_time_t']) : null;
+        $issuerCn = (string) ($parsed['issuer']['O'] ?? $parsed['issuer']['CN'] ?? 'Custom Certificate');
+
+        $certDomains = [];
+        $sanRaw = (string) ($parsed['extensions']['subjectAltName'] ?? '');
+        foreach (explode(',', $sanRaw) as $part) {
+            $part = trim($part);
+            if (stripos($part, 'DNS:') === 0) {
+                $certDomains[] = strtolower(trim(substr($part, 4)));
+            }
+        }
+        $subjectCn = strtolower(trim((string) ($parsed['subject']['CN'] ?? '')));
+        if ($subjectCn !== '' && str_contains($subjectCn, '.')) {
+            $certDomains[] = $subjectCn;
+        }
+        $certDomains = array_values(array_unique(array_filter($certDomains)));
+        $coversDomain = false;
+        foreach ($certDomains as $certDomain) {
+            if ($this->domains->hostMatchesCertificate($domain->host, $certDomain)) {
+                $coversDomain = true;
+                break;
+            }
+        }
+        if (! $coversDomain) {
+            throw ValidationException::withMessages([
+                'certificate' => ['The certificate does not cover '.$domain->host.'. Its SANs are: '.($certDomains !== [] ? implode(', ', $certDomains) : 'none').'.'],
+            ]);
+        }
+        $sans = $certDomains;
+
+        $domain->update([
+            'custom_ssl_cert' => $certPem,
+            'custom_ssl_key' => $keyPem,
+            'ssl_enabled' => true,
+        ]);
+
+        $status = $validTo && $validTo->isPast() ? 'expired' : 'active';
+        \App\Models\SslCertificate::updateOrCreate(
+            ['domain_id' => $domain->id],
+            [
+                'project_id' => $domain->project_id,
+                'primary_domain' => $domain->host,
+                'domains' => $sans,
+                'issuer' => "{$issuerCn} (Custom)",
+                'status' => $status,
+                'issued_at' => $validFrom,
+                'expires_at' => $validTo,
+                'renewal_status' => 'idle',
+                'last_checked_at' => now(),
+                'error_message' => null,
+            ],
+        );
+
+        ActivityLogger::log('domain.custom_ssl_saved', "Custom SSL certificate installed for {$domain->host}", $domain, [
+            'issuer' => $issuerCn,
+            'expires_at' => $validTo?->toIso8601String(),
+        ]);
+
+        return response()->json([
+            'data' => $this->detail($domain->fresh()),
+            'message' => "Custom SSL certificate validated and saved (Issuer: {$issuerCn}).",
+        ]);
+    }
+
+    public function createWwwRedirect(Domain $domain): JsonResponse
+    {
+        if (str_starts_with($domain->host, '*.')) {
+            throw ValidationException::withMessages(['host' => ['Cannot create a www redirect for a wildcard domain.']]);
+        }
+
+        $isWww = str_starts_with($domain->host, 'www.');
+        $companionHost = $isWww ? substr($domain->host, 4) : 'www.'.$domain->host;
+        if (Domain::where('host', $companionHost)->exists()) {
+            throw ValidationException::withMessages(['host' => ["Domain {$companionHost} already exists on the panel."]]);
+        }
+
+        $scheme = ($domain->ssl_enabled && ! $this->traefik->isInternalHost($domain->host)) ? 'https' : 'http';
+        $redirectDomain = Domain::create([
+            'project_id' => $domain->project_id,
+            'host' => $companionHost,
+            'type' => 'alias',
+            'target_port' => $domain->target_port,
+            'protocol' => 'http',
+            'redirect_to' => "{$scheme}://{$domain->host}",
+            'redirect_https' => $domain->redirect_https,
+            'ssl_enabled' => $domain->ssl_enabled,
+            'websocket' => false,
+            'verification_token' => Str::random(40),
+            'status' => $this->traefik->isInternalHost($companionHost) ? 'active' : 'pending',
+            'verified_at' => $this->traefik->isInternalHost($companionHost) ? now() : null,
+            'dns_mode' => $domain->dns_mode,
+            'cloudflare_account_id' => $domain->cloudflare_account_id,
+            'cloudflare_zone_id' => $domain->cloudflare_zone_id,
+            'cloudflare_zone_name' => $domain->cloudflare_zone_name,
+            'proxied' => $domain->proxied,
+            'dns_target' => $domain->dns_target,
+        ]);
+
+        if ($redirectDomain->dns_mode === 'cloudflare') {
+            $this->domains->syncCloudflare($redirectDomain);
+        }
+        if ($redirectDomain->verified_at && $domain->project) {
+            $this->deployments->queueRoutingSync($domain->project);
+        }
+
+        ActivityLogger::log('domain.www_redirect_created', "Redirect {$companionHost} → {$scheme}://{$domain->host} created", $redirectDomain);
+
+        return response()->json([
+            'data' => $this->detail($redirectDomain->fresh()),
+            'message' => "Created redirect domain {$companionHost} → {$scheme}://{$domain->host}.",
+        ], 201);
+    }
+
     protected function detail(Domain $domain): array
     {
         $domain->load(['project:id,name,slug,status,node_id,port,health_path', 'project.node:id,name,labels', 'certificate', 'cloudflareAccount:id,name,status', 'dnsRecords', 'cloudflareAccount']);
@@ -330,7 +569,15 @@ class DomainController extends Controller
             'path_prefix' => ['sometimes', 'nullable', 'string', 'max:200', 'regex:/^\/[a-zA-Z0-9._~\/-]*$/'],
             'custom_headers' => ['sometimes', 'array', 'max:30'],
             'websocket' => ['sometimes', 'boolean'],
-            'health_path' => ['sometimes', 'nullable', 'string', 'max:255', 'regex:/^(\/[a-zA-Z0-9._~!$&\'()*+,;=:@%?\/-]*)?$/'],
+            'basic_auth_enabled' => ['sometimes', 'boolean'],
+            'basic_auth_username' => ['sometimes', 'nullable', 'string', 'max:64'],
+            'basic_auth_password' => ['sometimes', 'nullable', 'string', 'max:256'],
+            'rate_limit_avg' => ['sometimes', 'nullable', 'integer', 'min:1', 'max:100000'],
+            'rate_limit_burst' => ['sometimes', 'nullable', 'integer', 'min:1', 'max:200000'],
+            'ip_allowlist' => ['sometimes', 'nullable', 'array', 'max:50'],
+            'ip_allowlist.*' => ['string', 'max:64', 'regex:/^[0-9a-fA-F:.\/]+$/'],
+            'compression_enabled' => ['sometimes', 'boolean'],
+            'health_path' => ['sometimes', 'nullable', 'string', 'max:255', 'regex:/^(\/[a-zA-Z0-9._~\/+?=-]*)?$/'],
             'dns_mode' => ['sometimes', Rule::in(['manual', 'cloudflare'])],
             'cloudflare_account_id' => ['sometimes', 'nullable', 'uuid', 'exists:cloudflare_accounts,id'],
             'cloudflare_zone_id' => ['sometimes', 'nullable', 'string', 'max:64'],

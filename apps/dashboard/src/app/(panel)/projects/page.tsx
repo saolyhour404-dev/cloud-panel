@@ -22,6 +22,10 @@ const RUNTIME_OPTIONS = [
   { value: 'docker_compose', label: 'Docker Compose' }, { value: 'image', label: 'Docker image' },
 ];
 
+const ADDON_SHORT: Record<string, string> = {
+  ffmpeg: 'FFmpeg', aria2: 'aria2', imagemagick: 'ImageMagick', chromium: 'Chromium', firefox: 'Firefox',
+};
+
 export default function ProjectsPage() {
   const queryClient = useQueryClient();
   const [search, setSearch] = React.useState('');
@@ -159,6 +163,7 @@ export default function ProjectsPage() {
                       <div className="flex flex-col gap-0.5">
                         <span className="text-[13px] capitalize">{project.runtime === 'auto' ? 'Auto-detect' : RUNTIME_OPTIONS.find((r) => r.value === project.runtime)?.label || project.runtime}</span>
                         <span className="text-[11px] text-muted-foreground">{project.runtime_version ? `v${project.runtime_version}` : `port ${project.port}`}</span>
+                        {project.addons && project.addons.length > 0 ? <span className="text-[10.5px] text-primary/90" title="Installed image add-ons">+ {project.addons.map((addonId) => ADDON_SHORT[addonId] || addonId).join(', ')}</span> : null}
                       </div>
                     </TD>
                     <TD><StatusBadge label={PROJECT_STATUS_LABELS[project.status] || project.status} tone={PROJECT_STATUS_TONES[project.status] || 'neutral'} pulse={['deploying', 'building'].includes(project.status)} /></TD>

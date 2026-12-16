@@ -1,5 +1,6 @@
 import type {
   ActivityLog,
+  Addon,
   Alert,
   ApiEnvelope,
   ApiToken,
@@ -19,6 +20,13 @@ import type {
   FileEntry,
   GameServer,
   GameTemplate,
+  ModpackInstall,
+  ModrinthContext,
+  ModrinthInstalledResponse,
+  ModrinthInstallResult,
+  ModrinthProjectDetail,
+  ModrinthProjectType,
+  ModrinthSearchResponse,
   MonitoringOverview,
   Node,
   NodeRole,
@@ -29,6 +37,7 @@ import type {
   ServerSettings,
   SessionInfo,
   SslCertificate,
+  LiveSslCheck,
   TerminalTicket,
   User,
 } from '@cloud-panel/types';
@@ -223,6 +232,7 @@ export const projectsApi = {
     return apiFetch(`/api/projects/${id}?${q.toString()}`, { method: 'DELETE' });
   },
   deploy: (id: string) => apiFetch<ApiEnvelope<Deployment>>(`/api/projects/${id}/deploy`, { method: 'POST' }).then((r) => r.data),
+  deployFromFiles: (id: string) => apiFetch<{ data: Deployment; message: string }>(`/api/projects/${id}/deploy-from-files`, { method: 'POST' }),
   rebuild: (id: string) => apiFetch<ApiEnvelope<Deployment>>(`/api/projects/${id}/rebuild`, { method: 'POST' }).then((r) => r.data),
   rollback: (id: string, deploymentId: string) => apiFetch<ApiEnvelope<Deployment>>(`/api/projects/${id}/rollback`, { method: 'POST', body: { deployment_id: deploymentId } }).then((r) => r.data),
   start: (id: string) => apiFetch<ApiEnvelope<Project>>(`/api/projects/${id}/start`, { method: 'POST' }).then((r) => r.data),
@@ -230,18 +240,47 @@ export const projectsApi = {
   restart: (id: string) => apiFetch<ApiEnvelope<Project>>(`/api/projects/${id}/restart`, { method: 'POST' }).then((r) => r.data),
   logs: (id: string, tail = 200) => apiFetch<ApiEnvelope<{ logs: string; container: string | null; available: boolean; message: string | null }>>(`/api/projects/${id}/logs?tail=${tail}`).then((r) => r.data),
   deployments: (id: string, page = 1) => apiFetch<Paginated<Deployment>>(`/api/projects/${id}/deployments?page=${page}&per_page=10`),
-  deployment: (id: string, deploymentId: string) => apiFetch<ApiEnvelope<Deployment>>(`/api/projects/${id}/deployments/${deploymentId}`).then((r) => r.data),
-  uploadSource: (id: string, file: File) => {
+  deployment: (id: string, deploymentId: string, logsOffset?: number) => {
+    const qs = logsOffset && logsOffset > 0 ? `?logs_offset=${logsOffset}` : '';
+    return apiFetch<ApiEnvelope<Deployment & { logs_offset?: number; logs_total_bytes?: number; logs_truncated?: boolean }>>(`/api/projects/${id}/deployments/${deploymentId}${qs}`).then((r) => r.data);
+  },
+  cancelDeployment: (id: string, deploymentId: string) =>
+    apiFetch<{ data: Deployment; message: string }>(`/api/projects/${id}/deployments/${deploymentId}/cancel`, { method: 'POST' }),
+  detectArchive: (file: File) => {
     const fd = new FormData();
     fd.append('source', file);
-    return apiFetch<ApiEnvelope<{ uploaded: boolean; size_bytes: number }>>(`/api/projects/${id}/source`, { method: 'POST', formData: fd }).then((r) => r.data);
+    return apiFetch<ApiEnvelope<import('@cloud-panel/types').DetectedRuntimeMeta>>('/api/projects/detect-archive', { method: 'POST', formData: fd }).then((r) => r.data);
+  },
+  detectSource: (payload: { deployment_method: string; repo_url: string; repo_branch?: string; source_token?: string }) =>
+    apiFetch<ApiEnvelope<import('@cloud-panel/types').DetectedRuntimeMeta>>('/api/projects/detect-source', { method: 'POST', body: payload }).then((r) => r.data),
+  detectProject: (id: string, apply = false) =>
+    apiFetch<{ data: import('@cloud-panel/types').DetectedRuntimeMeta; project?: Project; message: string }>(`/api/projects/${id}/detect`, { method: 'POST', body: { apply } }),
+  uploadSource: (id: string, file: File, options: { deploy?: boolean } = {}) => {
+    const fd = new FormData();
+    fd.append('source', file);
+    if (options.deploy) fd.append('deploy', '1');
+    return apiFetch<{ data: { uploaded: boolean; files_synced?: boolean; size_bytes: number; detected?: import('@cloud-panel/types').DetectedRuntimeMeta | null; deployment?: Deployment | null }; message?: string }>(`/api/projects/${id}/source`, { method: 'POST', formData: fd });
   },
   env: (id: string) => apiFetch<ApiEnvelope<EnvironmentVariable[]>>(`/api/projects/${id}/environment`).then((r) => r.data),
   createEnv: (id: string, payload: { key: string; value: string; is_secret: boolean; build_time: boolean }) =>
     apiFetch<ApiEnvelope<EnvironmentVariable>>(`/api/projects/${id}/environment`, { method: 'POST', body: payload }).then((r) => r.data),
+  importEnv: (id: string, payload: { content: string; overwrite?: boolean; auto_secret?: boolean }) =>
+    apiFetch<{ data: { created: number; updated: number; skipped: number; total: number }; message: string }>(`/api/projects/${id}/environment/import`, { method: 'POST', body: payload }),
+  exportEnv: (id: string, includeSecrets = false) =>
+    apiFetch<ApiEnvelope<{ filename: string; content: string; count: number }>>(`/api/projects/${id}/environment/export${includeSecrets ? '?include_secrets=1' : ''}`).then((r) => r.data),
   updateEnv: (id: string, variableId: string, payload: { key?: string; value?: string; is_secret?: boolean; build_time?: boolean }) =>
     apiFetch<ApiEnvelope<EnvironmentVariable>>(`/api/projects/${id}/environment/${variableId}`, { method: 'PATCH', body: payload }).then((r) => r.data),
   deleteEnv: (id: string, variableId: string) => apiFetch(`/api/projects/${id}/environment/${variableId}`, { method: 'DELETE' }),
+  enableSftp: (id: string, payload: { sftp_port?: number | null } = {}) =>
+    apiFetch<{ data: Project; message: string }>(`/api/projects/${id}/sftp`, { method: 'POST', body: payload }),
+  revealSftp: (id: string) =>
+    apiFetch<ApiEnvelope<{ host: string | null; port: number | null; username: string | null; password: string | null; path: string; url?: string }>>(`/api/projects/${id}/sftp/reveal`, { method: 'POST' }).then((r) => r.data),
+  rotateSftp: (id: string) => apiFetch<{ data: Project; message: string }>(`/api/projects/${id}/sftp/rotate`, { method: 'POST' }),
+  disableSftp: (id: string) => apiFetch<{ data: Project; message: string }>(`/api/projects/${id}/sftp`, { method: 'DELETE' }),
+};
+
+export const addonsApi = {
+  catalog: () => apiFetch<ApiEnvelope<Addon[]>>('/api/addons').then((r) => r.data),
 };
 
 export const deploymentsApi = {
@@ -299,6 +338,8 @@ export const nodesApi = {
   remove: (id: string) => apiFetch(`/api/nodes/${id}`, { method: 'DELETE' }),
   heartbeat: (id: string) => apiFetch<{ data: Node; reached: boolean; message: string }>(`/api/nodes/${id}/heartbeat`, { method: 'POST' }),
   containers: (id: string) => apiFetch<ApiEnvelope<Array<{ id: string; name: string; image: string; state: string; status: string; labels: Record<string, string>; ports: Array<{ container: number; host?: number; protocol: string }> }>>>(`/api/nodes/${id}/containers`).then((r) => r.data),
+  dockerDisk: (id: string) => apiFetch<ApiEnvelope<{ images_bytes: number; containers_bytes: number; volumes_bytes: number; build_cache_bytes: number; total_bytes: number }>>(`/api/nodes/${id}/docker-disk`).then((r) => r.data),
+  prune: (id: string, all = false) => apiFetch<{ data: { reclaimed_bytes: number; images_deleted: number; containers_deleted: number; builder_reclaimed_bytes: number }; message: string }>(`/api/nodes/${id}/prune`, { method: 'POST', body: { all } }),
 };
 
 // ---- Domains / Cloudflare --------------------------------------------
@@ -317,6 +358,12 @@ export const domainsApi = {
   remove: (id: string) => apiFetch(`/api/domains/${id}`, { method: 'DELETE' }),
   verify: (id: string) => apiFetch<{ data: Domain; message: string }>(`/api/domains/${id}/verify`, { method: 'POST' }),
   checkSsl: (id: string) => apiFetch<{ data: { certificate: SslCertificate | null; domain?: Domain }; message: string }>(`/api/domains/${id}/ssl`, { method: 'POST' }),
+  issueSsl: (id: string) => apiFetch<{ data: { certificate: SslCertificate | null; live_ssl: LiveSslCheck | null; domain?: Domain }; message: string }>(`/api/domains/${id}/ssl/issue`, { method: 'POST' }),
+  verifySsl: (id: string) => apiFetch<{ data: { certificate: SslCertificate | null; live_ssl: LiveSslCheck | null; domain?: Domain }; message: string }>(`/api/domains/${id}/ssl/verify`, { method: 'POST' }),
+  saveCustomSsl: (id: string, payload: { certificate?: string; private_key?: string; clear?: boolean }) =>
+    apiFetch<{ data: Domain; message: string }>(`/api/domains/${id}/custom-ssl`, { method: 'POST', body: payload }),
+  createWwwRedirect: (id: string) => apiFetch<{ data: Domain; message: string }>(`/api/domains/${id}/www-redirect`, { method: 'POST' }),
+  toggle: (id: string, enabled: boolean) => apiFetch<{ data: Domain; message: string }>(`/api/domains/${id}/toggle`, { method: 'POST', body: { enabled } }),
 };
 
 export const cloudflareApi = {
@@ -373,6 +420,41 @@ export const gameServersApi = {
   revealSftp: (id: string) => apiFetch<ApiEnvelope<{ host: string | null; port: number | null; username: string | null; password: string | null; path: string }>>(`/api/game-servers/${id}/sftp/reveal`, { method: 'POST' }).then((r) => r.data),
 };
 
+// ---- Modrinth (Minecraft plugins, mods & modpacks) --------------------
+
+export type ModrinthSearchParams = {
+  query?: string;
+  project_type?: ModrinthProjectType;
+  game_version?: string;
+  index?: string;
+  offset?: number;
+  limit?: number;
+};
+
+export const modrinthApi = {
+  context: (serverId: string) => apiFetch<ApiEnvelope<ModrinthContext>>(`/api/game-servers/${serverId}/modrinth/context`).then((r) => r.data),
+  search: (serverId: string, params: ModrinthSearchParams) => {
+    const q = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => { if (v !== undefined && v !== null && v !== '') q.set(k, String(v)); });
+    return apiFetch<ApiEnvelope<ModrinthSearchResponse>>(`/api/game-servers/${serverId}/modrinth/search?${q.toString()}`).then((r) => r.data);
+  },
+  project: (serverId: string, project: string, params: { game_version?: string; project_type?: ModrinthProjectType } = {}) => {
+    const q = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => { if (v !== undefined && v !== null && v !== '') q.set(k, String(v)); });
+    const qs = q.toString();
+    return apiFetch<ApiEnvelope<ModrinthProjectDetail>>(`/api/game-servers/${serverId}/modrinth/projects/${encodeURIComponent(project)}${qs ? `?${qs}` : ''}`).then((r) => r.data);
+  },
+  install: (serverId: string, payload: { version_id: string; game_version?: string; include_dependencies?: boolean }) =>
+    apiFetch<{ data: ModrinthInstallResult; message: string }>(`/api/game-servers/${serverId}/modrinth/install`, { method: 'POST', body: payload }),
+  installed: (serverId: string, checkUpdates = false) =>
+    apiFetch<ApiEnvelope<ModrinthInstalledResponse>>(`/api/game-servers/${serverId}/modrinth/installed${checkUpdates ? '?check_updates=1' : ''}`).then((r) => r.data),
+  uninstall: (serverId: string, path: string) =>
+    apiFetch<{ data: { removed: boolean; path: string; tracked_removed: number }; message: string }>(`/api/game-servers/${serverId}/modrinth/uninstall`, { method: 'POST', body: { path } }),
+  modpacks: (serverId: string) => apiFetch<ApiEnvelope<ModpackInstall[]>>(`/api/game-servers/${serverId}/modrinth/modpacks`).then((r) => r.data),
+  installModpack: (serverId: string, versionId: string) =>
+    apiFetch<{ data: ModpackInstall; message: string }>(`/api/game-servers/${serverId}/modrinth/modpacks`, { method: 'POST', body: { version_id: versionId } }),
+};
+
 // ---- Containers -------------------------------------------------------
 
 export const containersApi = {
@@ -417,6 +499,7 @@ export const settingsApi = {
   get: () => apiFetch<ApiEnvelope<{ settings: ServerSettings; system: Record<string, unknown> }>>('/api/settings').then((r) => r.data),
   update: (payload: Record<string, unknown>) => apiFetch<{ data: { settings: ServerSettings; system: Record<string, unknown> }; message: string }>('/api/settings', { method: 'PUT', body: payload }),
   testWebhook: () => apiFetch<{ data: unknown; message: string }>('/api/settings/test-webhook', { method: 'POST' }),
+  testNotification: (channel: 'telegram' | 'discord' | 'webhook') => apiFetch<{ data: { sent: boolean; channel: string }; message: string }>('/api/settings/test-notification', { method: 'POST', body: { channel } }),
 };
 
 export const templatesApi = {

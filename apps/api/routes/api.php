@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Api\AddonController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\BackupController;
 use App\Http\Controllers\Api\CloudflareController;
@@ -9,6 +10,7 @@ use App\Http\Controllers\Api\DomainController;
 use App\Http\Controllers\Api\FileController;
 use App\Http\Controllers\Api\GameServerController;
 use App\Http\Controllers\Api\InfrastructureController;
+use App\Http\Controllers\Api\ModrinthController;
 use App\Http\Controllers\Api\NodeController;
 use App\Http\Controllers\Api\OverviewController;
 use App\Http\Controllers\Api\ProjectController;
@@ -47,9 +49,9 @@ Route::middleware(['auth:sanctum', 'admin'])->group(function () {
     Route::get('/auth/me', [AuthController::class, 'me']);
     Route::post('/auth/logout', [AuthController::class, 'logout']);
     Route::post('/auth/password', [AuthController::class, 'changePassword']);
-    Route::post('/auth/two-factor/setup', [AuthController::class, 'setupTwoFactor']);
-    Route::post('/auth/two-factor/enable', [AuthController::class, 'enableTwoFactor']);
-    Route::post('/auth/two-factor/disable', [AuthController::class, 'disableTwoFactor']);
+    Route::post('/auth/two-factor/setup', [AuthController::class, 'setupTwoFactor'])->middleware('throttle:10,1');
+    Route::post('/auth/two-factor/enable', [AuthController::class, 'enableTwoFactor'])->middleware('throttle:10,1');
+    Route::post('/auth/two-factor/disable', [AuthController::class, 'disableTwoFactor'])->middleware('throttle:10,1');
     Route::get('/auth/sessions', [AuthController::class, 'sessions']);
     Route::delete('/auth/sessions/{session}', [AuthController::class, 'destroySession']);
     Route::get('/tokens', [AuthController::class, 'tokens']);
@@ -70,10 +72,14 @@ Route::middleware(['auth:sanctum', 'admin'])->group(function () {
     // Projects
     Route::get('/projects', [ProjectController::class, 'index']);
     Route::post('/projects', [ProjectController::class, 'store']);
+    Route::post('/projects/detect-archive', [ProjectController::class, 'detectArchive']);
+    Route::post('/projects/detect-source', [ProjectController::class, 'detectSource']);
     Route::get('/projects/{project}', [ProjectController::class, 'show']);
     Route::match(['put', 'patch'], '/projects/{project}', [ProjectController::class, 'update']);
     Route::delete('/projects/{project}', [ProjectController::class, 'destroy']);
+    Route::post('/projects/{project}/detect', [ProjectController::class, 'detectProject']);
     Route::post('/projects/{project}/deploy', [ProjectController::class, 'deploy']);
+    Route::post('/projects/{project}/deploy-from-files', [ProjectController::class, 'deployFromFiles']);
     Route::post('/projects/{project}/redeploy', [ProjectController::class, 'deploy']);
     Route::post('/projects/{project}/rebuild', [ProjectController::class, 'rebuild']);
     Route::post('/projects/{project}/rollback', [ProjectController::class, 'rollback']);
@@ -83,9 +89,16 @@ Route::middleware(['auth:sanctum', 'admin'])->group(function () {
     Route::get('/projects/{project}/logs', [ProjectController::class, 'logs']);
     Route::get('/projects/{project}/deployments', [ProjectController::class, 'deployments']);
     Route::get('/projects/{project}/deployments/{deployment}', [ProjectController::class, 'deploymentShow']);
+    Route::post('/projects/{project}/deployments/{deployment}/cancel', [ProjectController::class, 'cancelDeployment']);
     Route::post('/projects/{project}/source', [ProjectController::class, 'uploadSource']);
+    Route::post('/projects/{project}/sftp', [ProjectController::class, 'enableSftp']);
+    Route::post('/projects/{project}/sftp/reveal', [ProjectController::class, 'revealSftp']);
+    Route::post('/projects/{project}/sftp/rotate', [ProjectController::class, 'rotateSftp']);
+    Route::delete('/projects/{project}/sftp', [ProjectController::class, 'disableSftp']);
     Route::get('/projects/{project}/environment', [ProjectController::class, 'environmentVariables']);
     Route::post('/projects/{project}/environment', [ProjectController::class, 'storeEnvironmentVariable']);
+    Route::post('/projects/{project}/environment/import', [ProjectController::class, 'importEnvironmentVariables']);
+    Route::get('/projects/{project}/environment/export', [ProjectController::class, 'exportEnvironmentVariables']);
     Route::patch('/projects/{project}/environment/{variable}', [ProjectController::class, 'updateEnvironmentVariable']);
     Route::delete('/projects/{project}/environment/{variable}', [ProjectController::class, 'destroyEnvironmentVariable']);
 
@@ -104,6 +117,9 @@ Route::middleware(['auth:sanctum', 'admin'])->group(function () {
         Route::post('/zip-upload', [FileController::class, 'projectZipUpload']);
     });
 
+    // Installable project add-ons (FFmpeg, aria2, ImageMagick, headless browsers)
+    Route::get('/addons', [AddonController::class, 'index']);
+
     // Runtime templates
     Route::get('/runtime-templates', [TemplateController::class, 'runtimeIndex']);
     Route::post('/runtime-templates', [TemplateController::class, 'runtimeStore']);
@@ -119,6 +135,8 @@ Route::middleware(['auth:sanctum', 'admin'])->group(function () {
     Route::delete('/nodes/{node}', [NodeController::class, 'destroy']);
     Route::post('/nodes/{node}/heartbeat', [NodeController::class, 'heartbeat']);
     Route::get('/nodes/{node}/containers', [NodeController::class, 'containers']);
+    Route::get('/nodes/{node}/docker-disk', [NodeController::class, 'dockerDisk']);
+    Route::post('/nodes/{node}/prune', [NodeController::class, 'prune']);
 
     // Infrastructure providers & SSH keys
     Route::get('/infrastructure/providers', [InfrastructureController::class, 'providers']);
@@ -137,6 +155,11 @@ Route::middleware(['auth:sanctum', 'admin'])->group(function () {
     Route::delete('/domains/{domain}', [DomainController::class, 'destroy']);
     Route::post('/domains/{domain}/verify', [DomainController::class, 'verify']);
     Route::post('/domains/{domain}/ssl', [DomainController::class, 'ssl']);
+    Route::post('/domains/{domain}/ssl/issue', [DomainController::class, 'issueSsl']);
+    Route::post('/domains/{domain}/ssl/verify', [DomainController::class, 'verifySsl']);
+    Route::post('/domains/{domain}/custom-ssl', [DomainController::class, 'saveCustomSsl']);
+    Route::post('/domains/{domain}/www-redirect', [DomainController::class, 'createWwwRedirect']);
+    Route::post('/domains/{domain}/toggle', [DomainController::class, 'toggle']);
 
     // Cloudflare & DNS
     Route::get('/cloudflare/accounts', [CloudflareController::class, 'index']);
@@ -179,6 +202,18 @@ Route::middleware(['auth:sanctum', 'admin'])->group(function () {
     Route::get('/game-servers/{gameServer}/logs', [GameServerController::class, 'logs']);
     Route::post('/game-servers/{gameServer}/{action}', [GameServerController::class, 'action'])->where('action', 'start|stop|restart|kill');
 
+    // Modrinth (Minecraft plugins, mods & modpacks)
+    Route::prefix('/game-servers/{gameServer}/modrinth')->group(function () {
+        Route::get('/context', [ModrinthController::class, 'context']);
+        Route::get('/search', [ModrinthController::class, 'search']);
+        Route::get('/projects/{project}', [ModrinthController::class, 'project'])->where('project', '[A-Za-z0-9_.-]{1,64}');
+        Route::post('/install', [ModrinthController::class, 'install']);
+        Route::get('/installed', [ModrinthController::class, 'installed']);
+        Route::post('/uninstall', [ModrinthController::class, 'uninstall']);
+        Route::get('/modpacks', [ModrinthController::class, 'modpacks']);
+        Route::post('/modpacks', [ModrinthController::class, 'installModpack']);
+    });
+
     Route::prefix('/game-servers/{gameServer}/files')->group(function () {
         Route::get('/', [FileController::class, 'gameIndex']);
         Route::get('/content', [FileController::class, 'gameContent']);
@@ -218,4 +253,5 @@ Route::middleware(['auth:sanctum', 'admin'])->group(function () {
     Route::get('/settings', [SettingsController::class, 'show']);
     Route::put('/settings', [SettingsController::class, 'update']);
     Route::post('/settings/test-webhook', [SettingsController::class, 'testWebhook']);
+    Route::post('/settings/test-notification', [SettingsController::class, 'testNotification']);
 });

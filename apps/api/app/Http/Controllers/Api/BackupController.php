@@ -105,7 +105,9 @@ class BackupController extends Controller
             abort(404, 'Backup archive not found.');
         }
         ActivityLogger::log('backup.downloaded', "Backup downloaded: {$backup->name}", $backup->project ?? $backup->database ?? $backup->gameServer, ['backup_id' => $backup->id]);
-        $extension = pathinfo($backup->filename, PATHINFO_EXTENSION);
+        $extension = str_ends_with(strtolower($backup->filename), '.tar.gz')
+            ? 'tar.gz'
+            : pathinfo($backup->filename, PATHINFO_EXTENSION);
         $base = preg_replace('/[^A-Za-z0-9._-]+/', '-', $backup->name) ?: 'backup';
         $name = $base.'-'.substr($backup->id, 0, 8).'.'.$extension;
 

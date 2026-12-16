@@ -72,11 +72,16 @@ x-api-env: &api-env
   MAIL_MAILER: ${MAIL_MAILER:-log}
   GITHUB_TOKEN: ${GITHUB_TOKEN:-}
   CLOUDFLARE_API_BASE: https://api.cloudflare.com/client/v4
+  MODRINTH_API_URL: ${MODRINTH_API_URL:-https://api.modrinth.com/v2}
+  MODRINTH_USER_AGENT: ${MODRINTH_USER_AGENT:-}
+  MODRINTH_DOWNLOAD_HOSTS: ${MODRINTH_DOWNLOAD_HOSTS:-cdn.modrinth.com,cdn-raw.modrinth.com}
 
+# Shared runtime configuration for the API and its worker processes.
+# Only the `api` service builds the image; queue, scheduler and ws-gateway reuse
+# the tagged image so Compose never builds the same PHP image four times (which
+# previously duplicated hundreds of MB of apk/extension build layers and filled
+# small VPS disks).
 x-api-service: &api-service
-  build:
-    context: .
-    dockerfile: infrastructure/docker/api.Dockerfile
   image: cloud-panel-api:latest
   restart: unless-stopped
   environment: *api-env
@@ -133,10 +138,13 @@ services:
       - --entrypoints.web.address=:80
       - --entrypoints.websecure.address=:443
       - --entrypoints.panel.address=:8443
-      - --certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:-admin@example.com}
+      # Let's Encrypt rejects reserved example.com/.org/.net contact addresses
+      # (ACME error invalidContact), so an empty value is allowed and omits the
+      # contact email entirely.
+      - --certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:-}
       - --certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json
       - --certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=web
-      - --certificatesresolvers.cloudflare.acme.email=${ACME_EMAIL:-admin@example.com}
+      - --certificatesresolvers.cloudflare.acme.email=${ACME_EMAIL:-}
       - --certificatesresolvers.cloudflare.acme.storage=/letsencrypt/acme.json
       - --certificatesresolvers.cloudflare.acme.dnschallenge.provider=cloudflare
       - --certificatesresolvers.cloudflare.acme.dnschallenge.resolvers=1.1.1.1:53,8.8.8.8:53
@@ -215,6 +223,7 @@ services:
       AGENT_PUBLIC_HOST: ${PANEL_PUBLIC_IP:-127.0.0.1}
       AGENT_MAX_UPLOAD_MB: "512"
       AGENT_BUILD_TIMEOUT_MS: "1800000"
+      AGENT_BUILD_CPU_LIMIT: ${AGENT_BUILD_CPU_LIMIT:-1}
     volumes:
       # Docker socket is required by the agent only. It is never mounted into workloads or the dashboard.
       - /var/run/docker.sock:/var/run/docker.sock
@@ -231,6 +240,9 @@ services:
 
   api:
     <<: *api-service
+    build:
+      context: .
+      dockerfile: infrastructure/docker/api.Dockerfile
     depends_on:
       mysql:
         condition: service_healthy

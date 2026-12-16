@@ -7,6 +7,7 @@ use App\Models\Container;
 use App\Models\DatabaseCredential;
 use App\Models\DatabaseInstance;
 use App\Models\Node;
+use App\Models\Project;
 use App\Services\ActivityLogger;
 use App\Services\Agent\AgentClient;
 use App\Services\Agent\AgentException;
@@ -80,6 +81,9 @@ class DatabaseController extends Controller
         if ($port && DatabaseInstance::where('public_port', $port)->exists()) {
             throw ValidationException::withMessages(['public_port' => ['That public port is already assigned to another database.']]);
         }
+        if ($port && $this->portUsedByOtherWorkload((int) $port, $node->id)) {
+            throw ValidationException::withMessages(['public_port' => ['That public port is already used by a project or game server on this node.']]);
+        }
 
         $id = (string) \Illuminate\Support\Str::uuid();
         $database = DatabaseInstance::create([
@@ -140,6 +144,9 @@ class DatabaseController extends Controller
         }
         if (! empty($data['public_port']) && DatabaseInstance::where('public_port', $data['public_port'])->where('id', '!=', $database->id)->exists()) {
             throw ValidationException::withMessages(['public_port' => ['That public port is already assigned to another database.']]);
+        }
+        if (! empty($data['public_port']) && $this->portUsedByOtherWorkload((int) $data['public_port'], $database->node_id)) {
+            throw ValidationException::withMessages(['public_port' => ['That public port is already used by a project or game server on this node.']]);
         }
         if (array_key_exists('public_exposed', $data) && ! $data['public_exposed']) {
             $data['public_port'] = null;
@@ -304,6 +311,13 @@ class DatabaseController extends Controller
     protected function allocatePublicPort(?string $ignoreId = null): int
     {
         $used = DatabaseInstance::whereNotNull('public_port')->pluck('public_port')->map(fn ($p) => (int) $p)->all();
+        $projectPorts = Project::query()->get(['host_port', 'sftp_port'])
+            ->flatMap(fn ($p) => array_filter([$p->host_port, $p->sftp_port]))
+            ->map(fn ($p) => (int) $p)->all();
+        $gamePorts = \App\Models\GameServer::query()->get(['port', 'host_port', 'sftp_port'])
+            ->flatMap(fn ($g) => array_filter([$g->port, $g->host_port, $g->sftp_port]))
+            ->map(fn ($p) => (int) $p)->all();
+        $used = array_unique(array_merge($used, $projectPorts, $gamePorts));
         for ($i = 0; $i < 500; $i++) {
             $candidate = random_int(20000, 29999);
             if (! in_array($candidate, $used, true)) {
@@ -312,5 +326,16 @@ class DatabaseController extends Controller
         }
 
         throw ValidationException::withMessages(['public_port' => ['No free public port could be allocated. Enter one manually.']]);
+    }
+
+    protected function portUsedByOtherWorkload(int $port, ?string $nodeId): bool
+    {
+        if (Project::where('node_id', $nodeId)->where(fn ($q) => $q->where('host_port', $port)->orWhere('sftp_port', $port))->exists()) {
+            return true;
+        }
+
+        return \App\Models\GameServer::where('node_id', $nodeId)
+            ->where(fn ($q) => $q->where('port', $port)->orWhere('host_port', $port)->orWhere('sftp_port', $port))
+            ->exists();
     }
 }

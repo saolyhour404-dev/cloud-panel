@@ -28,7 +28,8 @@ class TerminalController extends Controller
         try {
             if (! empty($data['project_id'])) {
                 $project = Project::findOrFail($data['project_id']);
-                $ticket = $this->terminals->issue($request->user(), $request, 'shell', project: $project);
+                $mode = $data['mode'] ?? 'shell';
+                $ticket = $this->terminals->issue($request->user(), $request, $mode, project: $project);
             } else {
                 $server = GameServer::findOrFail($data['game_server_id']);
                 $mode = $data['mode'] ?? 'console';

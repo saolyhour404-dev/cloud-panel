@@ -132,13 +132,13 @@ Real runtime/version matrix test (requires the running local stack, an online lo
 ```bash
 # default versions + static (11 real Docker builds/deploys/health checks)
 CP_TOKEN=<personal-api-token> RT_GROUPS=core node scripts/runtime-matrix.mjs
-# every selectable version of Node, Next, React, PHP, Laravel, Python and Go
+# every selectable version of Node, Next, React, PHP, Laravel, Python, Django, FastAPI, Flask and Go
 CP_TOKEN=<personal-api-token> RT_GROUPS=all node scripts/runtime-matrix.mjs
 # or a subset
 CP_TOKEN=<personal-api-token> RT_GROUPS=python,go node scripts/runtime-matrix.mjs
 ```
 
-Each case creates a throwaway ZIP project through the API, triggers a real deployment, waits for Docker health verification, stores logs under `data/runtime-matrix-logs/`, then removes the project, container and volume. Results are written to `data/runtime-matrix-results.json`. The latest full matrix run passed all **41/41** combinations (static + every selectable Node, Next.js, React, PHP, Laravel, Python, Django, FastAPI, Flask and Go version).
+Each case creates a throwaway ZIP project through the API, triggers a real deployment, waits for Docker health verification, stores logs under `data/runtime-matrix-logs/`, then removes the project, container and volume. Results are written to `data/runtime-matrix-results.json`. The latest full matrix run passed all **57/57** combinations (static + every selectable Node, Next.js, React, PHP, Laravel, Python, Django, FastAPI, Flask and Go version).
 
 ## Adding a runtime template
 

@@ -54,17 +54,28 @@ function useSettingsQuery() {
 }
 
 function GeneralSettings({ onSaved }: { onSaved: () => void }) {
-  const queryClient = useQueryClient();
   const query = useSettingsQuery();
-  const [form, setForm] = React.useState({ panel_name: '', panel_url: '', acme_email: '', default_domain: '', internal_domain: '', default_dns_target: '', traefik_network: 'cloud-panel' });
-  React.useEffect(() => { const s = query.data?.settings; if (s) setForm({ panel_name: s.panel_name || '', panel_url: s.panel_url || '', acme_email: s.acme_email || '', default_domain: s.default_domain || '', internal_domain: s.internal_domain || '', default_dns_target: s.default_dns_target || '', traefik_network: s.traefik_network || 'cloud-panel' }); }, [query.data?.settings]);
+  if (query.isLoading) return <div className="h-64 animate-pulse rounded-2xl bg-muted/60" />;
+  if (query.error || !query.data) return <ErrorState error={query.error} onRetry={() => void query.refetch()} />;
+  return <GeneralSettingsForm settings={query.data.settings} onSaved={onSaved} />;
+}
+
+function GeneralSettingsForm({ settings, onSaved }: { settings: ServerSettings; onSaved: () => void }) {
+  const queryClient = useQueryClient();
+  const [form, setForm] = React.useState(() => ({
+    panel_name: settings.panel_name || '',
+    panel_url: settings.panel_url || '',
+    acme_email: settings.acme_email || '',
+    default_domain: settings.default_domain || '',
+    internal_domain: settings.internal_domain || '',
+    default_dns_target: settings.default_dns_target || '',
+    traefik_network: settings.traefik_network || 'cloud-panel',
+  }));
   const save = useMutation({
     mutationFn: () => settingsApi.update({ panel_name: form.panel_name, panel_url: form.panel_url, acme_email: form.acme_email || null, default_domain: form.default_domain || null, internal_domain: form.internal_domain || null, default_dns_target: form.default_dns_target || null, traefik_network: form.traefik_network }),
     onSuccess: () => { toast.success('Panel settings saved'); void queryClient.invalidateQueries({ queryKey: ['settings'] }); onSaved(); },
     onError: (e) => toast.error(errorText(e)),
   });
-  if (query.isLoading) return <div className="h-64 animate-pulse rounded-2xl bg-muted/60" />;
-  if (query.error) return <ErrorState error={query.error} onRetry={() => void query.refetch()} />;
   return (
     <form onSubmit={(e) => { e.preventDefault(); save.mutate(); }} className="grid gap-4 xl:grid-cols-[1.4fr_1fr]">
       <Card>
@@ -94,47 +105,142 @@ function GeneralSettings({ onSaved }: { onSaved: () => void }) {
 }
 
 function AlertSettings({ onSaved }: { onSaved: () => void }) {
-  const queryClient = useQueryClient();
   const query = useSettingsQuery();
-  const [form, setForm] = React.useState({ alert_cpu_threshold: '90', alert_memory_threshold: '90', alert_disk_threshold: '85', ssl_expiry_warning_days: '14', backup_retention_days: '14', agent_heartbeat_interval: '30', agent_offline_after: '90', alert_webhook_url: '', alert_webhook_secret: '' });
-  React.useEffect(() => { const s = query.data?.settings; if (s) setForm({ alert_cpu_threshold: String(s.alert_cpu_threshold ?? 90), alert_memory_threshold: String(s.alert_memory_threshold ?? 90), alert_disk_threshold: String(s.alert_disk_threshold ?? 85), ssl_expiry_warning_days: String(s.ssl_expiry_warning_days ?? 14), backup_retention_days: String(s.backup_retention_days ?? 14), agent_heartbeat_interval: String(s.agent_heartbeat_interval ?? 30), agent_offline_after: String(s.agent_offline_after ?? 90), alert_webhook_url: s.alert_webhook_url || '', alert_webhook_secret: '' }); }, [query.data?.settings]);
+  if (query.isLoading) return <div className="h-64 animate-pulse rounded-2xl bg-muted/60" />;
+  if (query.error || !query.data) return <ErrorState error={query.error} onRetry={() => void query.refetch()} />;
+  return <AlertSettingsForm settings={query.data.settings} onSaved={onSaved} />;
+}
+
+function AlertSettingsForm({ settings, onSaved }: { settings: ServerSettings; onSaved: () => void }) {
+  const queryClient = useQueryClient();
+  const s = settings;
+  const [form, setForm] = React.useState(() => ({
+    alert_cpu_threshold: String(settings.alert_cpu_threshold ?? 90),
+    alert_memory_threshold: String(settings.alert_memory_threshold ?? 90),
+    alert_disk_threshold: String(settings.alert_disk_threshold ?? 85),
+    ssl_expiry_warning_days: String(settings.ssl_expiry_warning_days ?? 14),
+    backup_retention_days: String(settings.backup_retention_days ?? 14),
+    agent_heartbeat_interval: String(settings.agent_heartbeat_interval ?? 30),
+    agent_offline_after: String(settings.agent_offline_after ?? 90),
+    alert_webhook_url: settings.alert_webhook_url || '',
+    alert_webhook_secret: '',
+    telegram_bot_token: '',
+    telegram_chat_id: settings.telegram_chat_id || '',
+    discord_webhook_url: '',
+    notify_on_deploy_success: settings.notify_on_deploy_success !== false,
+    notify_on_deploy_failed: settings.notify_on_deploy_failed !== false,
+    notify_on_alerts: settings.notify_on_alerts !== false,
+  }));
   const save = useMutation({
     mutationFn: () => {
-      const payload: Record<string, unknown> = { alert_cpu_threshold: Number(form.alert_cpu_threshold), alert_memory_threshold: Number(form.alert_memory_threshold), alert_disk_threshold: Number(form.alert_disk_threshold), ssl_expiry_warning_days: Number(form.ssl_expiry_warning_days), backup_retention_days: Number(form.backup_retention_days), agent_heartbeat_interval: Number(form.agent_heartbeat_interval), agent_offline_after: Number(form.agent_offline_after), alert_webhook_url: form.alert_webhook_url.trim() || null };
+      const payload: Record<string, unknown> = {
+        alert_cpu_threshold: Number(form.alert_cpu_threshold),
+        alert_memory_threshold: Number(form.alert_memory_threshold),
+        alert_disk_threshold: Number(form.alert_disk_threshold),
+        ssl_expiry_warning_days: Number(form.ssl_expiry_warning_days),
+        backup_retention_days: Number(form.backup_retention_days),
+        agent_heartbeat_interval: Number(form.agent_heartbeat_interval),
+        agent_offline_after: Number(form.agent_offline_after),
+        alert_webhook_url: form.alert_webhook_url.trim() || null,
+        telegram_chat_id: form.telegram_chat_id.trim() || null,
+        notify_on_deploy_success: form.notify_on_deploy_success,
+        notify_on_deploy_failed: form.notify_on_deploy_failed,
+        notify_on_alerts: form.notify_on_alerts,
+      };
       if (form.alert_webhook_secret) payload.alert_webhook_secret = form.alert_webhook_secret;
+      if (form.telegram_bot_token) payload.telegram_bot_token = form.telegram_bot_token;
+      if (form.discord_webhook_url) payload.discord_webhook_url = form.discord_webhook_url;
       return settingsApi.update(payload);
     },
-    onSuccess: () => { toast.success('Alert settings saved'); setForm((f) => ({ ...f, alert_webhook_secret: '' })); void queryClient.invalidateQueries({ queryKey: ['settings'] }); onSaved(); },
+    onSuccess: () => {
+      toast.success('Notification & alert settings saved');
+      setForm((f) => ({ ...f, alert_webhook_secret: '', telegram_bot_token: '', discord_webhook_url: '' }));
+      void queryClient.invalidateQueries({ queryKey: ['settings'] });
+      onSaved();
+    },
     onError: (e) => toast.error(errorText(e)),
   });
-  const test = useMutation({ mutationFn: settingsApi.testWebhook, onSuccess: (res) => toast.success('Test dispatched', { description: res.message }), onError: (e) => toast.error(errorText(e)) });
-  if (query.isLoading) return <div className="h-64 animate-pulse rounded-2xl bg-muted/60" />;
+  const testChannel = useMutation({
+    mutationFn: (channel: 'telegram' | 'discord' | 'webhook') => settingsApi.testNotification(channel),
+    onSuccess: (res) => toast.success('Test sent', { description: res.message }),
+    onError: (e) => toast.error(errorText(e)),
+  });
   return (
     <form onSubmit={(e) => { e.preventDefault(); save.mutate(); }} className="grid gap-4 xl:grid-cols-2">
-      <Card>
-        <CardHeader><CardTitle>Thresholds &amp; monitoring</CardTitle><CardDescription>Alerts are evaluated from real agent metrics on every poll. Active alerts appear on the Overview and Monitoring pages.</CardDescription></CardHeader>
-        <CardContent className="grid gap-4 sm:grid-cols-2">
-          <Field label="High CPU threshold (%)" htmlFor="a-cpu"><Input id="a-cpu" type="number" min="50" max="100" value={form.alert_cpu_threshold} onChange={(e) => setForm({ ...form, alert_cpu_threshold: e.target.value })} /></Field>
-          <Field label="High memory threshold (%)" htmlFor="a-mem"><Input id="a-mem" type="number" min="50" max="100" value={form.alert_memory_threshold} onChange={(e) => setForm({ ...form, alert_memory_threshold: e.target.value })} /></Field>
-          <Field label="Disk capacity threshold (%)" htmlFor="a-disk"><Input id="a-disk" type="number" min="50" max="100" value={form.alert_disk_threshold} onChange={(e) => setForm({ ...form, alert_disk_threshold: e.target.value })} /></Field>
-          <Field label="SSL expiry warning (days)" htmlFor="a-ssl"><Input id="a-ssl" type="number" min="1" max="60" value={form.ssl_expiry_warning_days} onChange={(e) => setForm({ ...form, ssl_expiry_warning_days: e.target.value })} /></Field>
-          <Field label="Default backup retention (days)" htmlFor="a-ret"><Input id="a-ret" type="number" min="1" max="365" value={form.backup_retention_days} onChange={(e) => setForm({ ...form, backup_retention_days: e.target.value })} /></Field>
-          <Field label="Agent heartbeat interval (seconds)" htmlFor="a-hb" hint="The scheduler polls agents every minute; this value is used for staleness calculations."><Input id="a-hb" type="number" min="10" max="300" value={form.agent_heartbeat_interval} onChange={(e) => setForm({ ...form, agent_heartbeat_interval: e.target.value })} /></Field>
-          <Field label="Mark node offline after (seconds)" htmlFor="a-off" hint="Nodes without a heartbeat for this long are marked offline and raise an alert."><Input id="a-off" type="number" min="30" max="3600" value={form.agent_offline_after} onChange={(e) => setForm({ ...form, agent_offline_after: e.target.value })} /></Field>
-        </CardContent>
-      </Card>
       <div className="space-y-4">
         <Card>
-          <CardHeader><CardTitle className="flex items-center gap-2"><Webhook className="size-4 text-primary" /> Webhook notifications</CardTitle><CardDescription>New alerts are POSTed as JSON to a public webhook (Slack/Discord-compatible <code className="font-mono text-[11px]">text</code> field plus structured data). Private and loopback addresses are blocked (SSRF guard).</CardDescription></CardHeader>
-          <CardContent className="space-y-4">
-            <Field label="Webhook URL" htmlFor="a-webhook" hint="Leave empty to disable webhook delivery."><Input id="a-webhook" placeholder="https://hooks.example.com/services/…" value={form.alert_webhook_url} onChange={(e) => setForm({ ...form, alert_webhook_url: e.target.value })} /></Field>
-            <Field label="Signing secret (optional)" htmlFor="a-secret" hint={query.data?.settings.alert_webhook_secret_set ? 'A secret is stored. Leave blank to keep it; enter a new value to replace it.' : 'When set, requests include X-Cloud-Panel-Signature: HMAC-SHA256(payload).'}>
-              <PasswordInput id="a-secret" autoComplete="new-password" placeholder={query.data?.settings.alert_webhook_secret_set ? '•••••••• (unchanged)' : 'Optional shared secret'} value={form.alert_webhook_secret} onChange={(e) => setForm({ ...form, alert_webhook_secret: e.target.value })} />
-            </Field>
-            <div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="secondary" loading={test.isPending} onClick={() => test.mutate()}><Bell /> Send test notification</Button><Button type="submit" loading={save.isPending}><Save /> Save alert settings</Button></div>
+          <CardHeader><CardTitle>Thresholds &amp; monitoring</CardTitle><CardDescription>Alerts are evaluated from real agent metrics on every poll. Active alerts appear on the Overview and Monitoring pages.</CardDescription></CardHeader>
+          <CardContent className="grid gap-4 sm:grid-cols-2">
+            <Field label="High CPU threshold (%)" htmlFor="a-cpu"><Input id="a-cpu" type="number" min="50" max="100" value={form.alert_cpu_threshold} onChange={(e) => setForm({ ...form, alert_cpu_threshold: e.target.value })} /></Field>
+            <Field label="High memory threshold (%)" htmlFor="a-mem"><Input id="a-mem" type="number" min="50" max="100" value={form.alert_memory_threshold} onChange={(e) => setForm({ ...form, alert_memory_threshold: e.target.value })} /></Field>
+            <Field label="Disk capacity threshold (%)" htmlFor="a-disk"><Input id="a-disk" type="number" min="50" max="100" value={form.alert_disk_threshold} onChange={(e) => setForm({ ...form, alert_disk_threshold: e.target.value })} /></Field>
+            <Field label="SSL expiry warning (days)" htmlFor="a-ssl"><Input id="a-ssl" type="number" min="1" max="60" value={form.ssl_expiry_warning_days} onChange={(e) => setForm({ ...form, ssl_expiry_warning_days: e.target.value })} /></Field>
+            <Field label="Default backup retention (days)" htmlFor="a-ret"><Input id="a-ret" type="number" min="1" max="365" value={form.backup_retention_days} onChange={(e) => setForm({ ...form, backup_retention_days: e.target.value })} /></Field>
+            <Field label="Agent heartbeat interval (seconds)" htmlFor="a-hb"><Input id="a-hb" type="number" min="10" max="300" value={form.agent_heartbeat_interval} onChange={(e) => setForm({ ...form, agent_heartbeat_interval: e.target.value })} /></Field>
+            <Field label="Mark node offline after (seconds)" htmlFor="a-off"><Input id="a-off" type="number" min="30" max="3600" value={form.agent_offline_after} onChange={(e) => setForm({ ...form, agent_offline_after: e.target.value })} /></Field>
           </CardContent>
         </Card>
-        <Card><CardHeader><CardTitle>What triggers an alert?</CardTitle></CardHeader><CardContent className="grid gap-2 text-[12.5px] text-muted-foreground sm:grid-cols-2">{['Deployment failures', 'Node downtime', 'High CPU usage', 'High memory usage', 'Disk capacity warnings', 'SSL expiry & pending issuance', 'Application health check failures', 'Backup & restore failures', 'Database health failures', 'Game server failures', 'Restart loops', 'Routing sync failures'].map((x) => <div key={x} className="flex items-center gap-2"><CheckCircle2 className="size-3.5 text-success" /> {x}</div>)}</CardContent></Card>
+        <Card>
+          <CardHeader><CardTitle>Notification triggers</CardTitle><CardDescription>Choose which events send messages to Telegram, Discord and your webhook.</CardDescription></CardHeader>
+          <CardContent className="space-y-2.5">
+            {([
+              ['notify_on_deploy_success', 'Deployment succeeded', 'Notify when a build or rollback goes live'],
+              ['notify_on_deploy_failed', 'Deployment failed', 'Notify immediately when a build or health check fails'],
+              ['notify_on_alerts', 'Server & SSL alerts', 'High CPU/RAM/disk, node offline, SSL expiring/expired'],
+            ] as const).map(([key, title, desc]) => (
+              <label key={key} className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface/50 p-3">
+                <span><span className="block text-[13px] font-medium">{title}</span><span className="block text-xs text-muted-foreground">{desc}</span></span>
+                <Switch checked={form[key]} onCheckedChange={(v) => setForm({ ...form, [key]: v })} />
+              </label>
+            ))}
+          </CardContent>
+        </Card>
+      </div>
+      <div className="space-y-4">
+        <Card>
+          <CardHeader className="flex-row items-center justify-between space-y-0">
+            <div><CardTitle className="flex items-center gap-2"><Bell className="size-4 text-[#2AABEE]" /> Telegram Bot notifications</CardTitle><CardDescription>Send deployment &amp; server alerts directly to a Telegram chat or group via <code className="font-mono text-[11px]">@BotFather</code>.</CardDescription></div>
+            {s?.telegram_bot_token_set && s?.telegram_chat_id ? <Badge variant="success">Connected</Badge> : <Badge variant="secondary">Not set</Badge>}
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <Field label="Bot Token" htmlFor="a-tg-token" hint={s?.telegram_bot_token_set ? 'A bot token is saved. Leave blank to keep it.' : 'Format: 123456:ABC-DEF...'}>
+              <PasswordInput id="a-tg-token" autoComplete="new-password" placeholder={s?.telegram_bot_token_set ? '•••••••• (saved)' : 'Paste Telegram bot token'} value={form.telegram_bot_token} onChange={(e) => setForm({ ...form, telegram_bot_token: e.target.value })} />
+            </Field>
+            <Field label="Chat ID" htmlFor="a-tg-chat" hint="User ID, group ID (-100...), or channel @username.">
+              <Input id="a-tg-chat" className="font-mono text-[12.5px]" placeholder="-1001234567890" value={form.telegram_chat_id} onChange={(e) => setForm({ ...form, telegram_chat_id: e.target.value })} />
+            </Field>
+            <div className="flex justify-end">
+              <Button type="button" size="sm" variant="secondary" loading={testChannel.isPending} onClick={() => testChannel.mutate('telegram')}><Bell /> Test Telegram</Button>
+            </div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader className="flex-row items-center justify-between space-y-0">
+            <div><CardTitle className="flex items-center gap-2"><Webhook className="size-4 text-[#5865F2]" /> Discord Webhook notifications</CardTitle><CardDescription>Rich color-coded embeds in your Discord channel for deployments, SSL certificates, and server alerts.</CardDescription></div>
+            {s?.discord_webhook_set ? <Badge variant="success">Connected</Badge> : <Badge variant="secondary">Not set</Badge>}
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <Field label="Discord Webhook URL" htmlFor="a-discord" hint={s?.discord_webhook_set ? 'Webhook URL is saved. Leave blank to keep it.' : 'Server Settings → Integrations → Webhooks → Copy URL.'}>
+              <PasswordInput id="a-discord" autoComplete="new-password" placeholder={s?.discord_webhook_set ? '•••••••• (saved)' : 'https://discord.com/api/webhooks/…'} value={form.discord_webhook_url} onChange={(e) => setForm({ ...form, discord_webhook_url: e.target.value })} />
+            </Field>
+            <div className="flex justify-end">
+              <Button type="button" size="sm" variant="secondary" loading={testChannel.isPending} onClick={() => testChannel.mutate('discord')}><Bell /> Test Discord</Button>
+            </div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader><CardTitle className="flex items-center gap-2"><Webhook className="size-4 text-primary" /> Custom JSON Webhook</CardTitle><CardDescription>POST JSON payloads to any public endpoint (Slack-compatible <code className="font-mono text-[11px]">text</code> field + optional HMAC-SHA256 signature).</CardDescription></CardHeader>
+          <CardContent className="space-y-3">
+            <Field label="Webhook URL" htmlFor="a-webhook"><Input id="a-webhook" placeholder="https://hooks.example.com/services/…" value={form.alert_webhook_url} onChange={(e) => setForm({ ...form, alert_webhook_url: e.target.value })} /></Field>
+            <Field label="Signing secret (optional)" htmlFor="a-secret" hint={s?.alert_webhook_secret_set ? 'Secret stored. Leave blank to keep it.' : 'Adds X-Cloud-Panel-Signature header.'}>
+              <PasswordInput id="a-secret" autoComplete="new-password" placeholder={s?.alert_webhook_secret_set ? '•••••••• (unchanged)' : 'Optional shared secret'} value={form.alert_webhook_secret} onChange={(e) => setForm({ ...form, alert_webhook_secret: e.target.value })} />
+            </Field>
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button type="button" size="sm" variant="secondary" loading={testChannel.isPending} onClick={() => testChannel.mutate('webhook')}><Bell /> Test webhook</Button>
+              <Button type="submit" loading={save.isPending}><Save /> Save all alert settings</Button>
+            </div>
+          </CardContent>
+        </Card>
       </div>
     </form>
   );
@@ -217,7 +323,7 @@ function TemplatesSettings() {
             <div className="grid gap-4 sm:grid-cols-3">
               <Field label="Name" htmlFor="rt-name" required><Input id="rt-name" value={String(runtimeForm.name || '')} onChange={(e) => setRuntimeForm({ ...runtimeForm, name: e.target.value })} /></Field>
               <Field label="Slug" htmlFor="rt-slug" required hint={runtimeDialog.template ? 'Slug is fixed after creation.' : 'Lowercase identifier, e.g. rust or bun.'}><Input id="rt-slug" className="font-mono text-[12.5px]" disabled={Boolean(runtimeDialog.template)} value={String(runtimeForm.slug || '')} onChange={(e) => setRuntimeForm({ ...runtimeForm, slug: e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, '') })} /></Field>
-              <Field label="Category" htmlFor="rt-cat"><NativeSelect id="rt-cat" value={String(runtimeForm.category || 'application')} onChange={(e) => setRuntimeForm({ ...runtimeForm, category: e.target.value })}><option value="application">Application</option><option value="static">Static</option><option value="custom">Custom</option></NativeSelect></Field>
+              <Field label="Category" htmlFor="rt-cat"><NativeSelect id="rt-cat" value={String(runtimeForm.category || 'application')} onChange={(e) => setRuntimeForm({ ...runtimeForm, category: e.target.value })}><option value="application">Application</option><option value="bot">Bot</option><option value="static">Static</option><option value="custom">Custom</option></NativeSelect></Field>
               <Field label="Default port" htmlFor="rt-port"><Input id="rt-port" type="number" value={String(runtimeForm.default_port ?? 3000)} onChange={(e) => setRuntimeForm({ ...runtimeForm, default_port: e.target.value })} /></Field>
               <Field label="Health path" htmlFor="rt-health"><Input id="rt-health" value={String(runtimeForm.health_path || '')} onChange={(e) => setRuntimeForm({ ...runtimeForm, health_path: e.target.value })} /></Field>
               <Field label="Default version" htmlFor="rt-ver"><Input id="rt-ver" value={String(runtimeForm.default_version || '')} onChange={(e) => setRuntimeForm({ ...runtimeForm, default_version: e.target.value })} /></Field>
@@ -276,7 +382,17 @@ function TokensSettings() {
   const [revoke, setRevoke] = React.useState<ApiToken | null>(null);
   const create = useMutation({ mutationFn: () => tokensApi.create({ name: form.name.trim(), abilities: form.abilities, expires_in_days: form.expires_in_days ? Number(form.expires_in_days) : undefined }), onSuccess: (token) => { setCreated(token); setDialogOpen(false); void queryClient.invalidateQueries({ queryKey: ['tokens'] }); }, onError: (e) => toast.error(errorText(e)) });
   const revokeMutation = useMutation({ mutationFn: (t: ApiToken) => tokensApi.revoke(t.id), onSuccess: () => { toast.success('Token revoked'); setRevoke(null); void queryClient.invalidateQueries({ queryKey: ['tokens'] }); }, onError: (e) => toast.error(errorText(e)) });
-  const toggleAbility = (ability: string) => setForm((f) => ({ ...f, abilities: f.abilities.includes('*') ? [] : ability === '*' ? ['*'] : [...f.abilities.filter((a: string) => a !== '*').filter((a: string) => a !== ability), ability] }));
+  const toggleAbility = (ability: string) =>
+    setForm((f) => {
+      if (ability === '*') {
+        return { ...f, abilities: f.abilities.includes('*') ? [] : ['*'] };
+      }
+      const scoped = f.abilities.filter((a: string) => a !== '*');
+      return {
+        ...f,
+        abilities: scoped.includes(ability) ? scoped.filter((a: string) => a !== ability) : [...scoped, ability],
+      };
+    });
 
   return (
     <div className="space-y-4">
@@ -291,7 +407,7 @@ function TokensSettings() {
           ))}
         </CardContent>
       </Card>
-      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}><DialogContent size="sm"><DialogHeader><DialogTitle>Create personal API token</DialogTitle><DialogDescription>The token grants admin API access according to its abilities. Prefer expiring tokens for temporary automations.</DialogDescription></DialogHeader><DialogBody className="space-y-4"><Field label="Token name" htmlFor="tok-name" required><Input id="tok-name" placeholder="cloudctl — laptop" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field><div><p className="mb-2 text-[13px] font-medium">Abilities</p><div className="grid grid-cols-2 gap-2">{['*', 'read', 'deploy', 'manage'].map((a) => <label key={a} className="flex cursor-pointer items-center gap-2 rounded-lg border border-border bg-surface/50 px-3 py-2 text-[13px]"><input type="checkbox" className="size-4 accent-[var(--primary)]" checked={form.abilities.includes(a)} onChange={() => toggleAbility(a)} /><span className="font-mono text-xs">{a === '*' ? 'Full access (*)' : a}</span></label>)}</div><p className="mt-1.5 text-[11.5px] text-muted-foreground">The REST API currently authorizes all admin tokens equally; abilities are recorded for future granular enforcement.</p></div><Field label="Expires after (days, optional)" htmlFor="tok-exp"><Input id="tok-exp" type="number" min="1" max="730" placeholder="No expiry" value={form.expires_in_days} onChange={(e) => setForm({ ...form, expires_in_days: e.target.value })} /></Field></DialogBody><DialogFooter><Button variant="ghost" onClick={() => setDialogOpen(false)}>Cancel</Button><Button loading={create.isPending} disabled={!form.name.trim() || form.abilities.length === 0} onClick={() => create.mutate()}><KeyRound /> Create token</Button></DialogFooter></DialogContent></Dialog>
+      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}><DialogContent size="sm"><DialogHeader><DialogTitle>Create personal API token</DialogTitle><DialogDescription>The token grants admin API access according to its abilities. Prefer expiring tokens for temporary automations.</DialogDescription></DialogHeader><DialogBody className="space-y-4"><Field label="Token name" htmlFor="tok-name" required><Input id="tok-name" placeholder="cloudctl — laptop" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field><div><p className="mb-2 text-[13px] font-medium">Abilities</p><div className="grid grid-cols-2 gap-2">{['*', 'read', 'deploy', 'manage'].map((a) => <label key={a} className="flex cursor-pointer items-center gap-2 rounded-lg border border-border bg-surface/50 px-3 py-2 text-[13px]"><input type="checkbox" className="size-4 accent-[var(--primary)]" checked={form.abilities.includes(a)} onChange={() => toggleAbility(a)} /><span className="font-mono text-xs">{a === '*' ? 'Full access (*)' : a}</span></label>)}</div><p className="mt-1.5 text-[11.5px] text-muted-foreground">Abilities are strictly enforced: <code className="font-mono">read</code> allows GET requests, <code className="font-mono">deploy</code> adds deploys &amp; container controls, and <code className="font-mono">manage</code> / <code className="font-mono">*</code> grants full access.</p></div><Field label="Expires after (days, optional)" htmlFor="tok-exp"><Input id="tok-exp" type="number" min="1" max="730" placeholder="No expiry" value={form.expires_in_days} onChange={(e) => setForm({ ...form, expires_in_days: e.target.value })} /></Field></DialogBody><DialogFooter><Button variant="ghost" onClick={() => setDialogOpen(false)}>Cancel</Button><Button loading={create.isPending} disabled={!form.name.trim() || form.abilities.length === 0} onClick={() => create.mutate()}><KeyRound /> Create token</Button></DialogFooter></DialogContent></Dialog>
       <ConfirmDialog open={Boolean(revoke)} onOpenChange={(open) => !open && setRevoke(null)} title={`Revoke token “${revoke?.name}”?`} description="Any CLI or script using this token will immediately receive 401 responses." confirmLabel="Revoke token" loading={revokeMutation.isPending} onConfirm={() => revoke && revokeMutation.mutate(revoke)} />
     </div>
   );

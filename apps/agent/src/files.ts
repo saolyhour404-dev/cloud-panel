@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import tar from 'tar-stream';
 import { Readable } from 'node:stream';
 import type Docker from 'dockerode';
@@ -10,6 +12,44 @@ const MAX_EDIT_BYTES = 5 * 1024 * 1024;
 const MAX_FILE_WRITE_BYTES = 100 * 1024 * 1024;
 const INTERNAL_PREFIX = '.cloud-panel-tmp';
 const VOLUME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
+
+/**
+ * Shell helper snippet that verifies a relative path inside /data does not
+ * traverse or resolve through any symlink outside /data.
+ */
+const CHECK_CONTAINED_SH = [
+  'check_contained() {',
+  '  _target="$1"',
+  '  _probe="$_target"',
+  '  while [ ! -e "$_probe" ] && [ "$_probe" != "/data" ] && [ "$_probe" != "/" ]; do',
+  '    _probe="$(dirname -- "$_probe")"',
+  '  done',
+  '  _real="$(realpath -- "$_probe" 2>/dev/null || true)"',
+  '  case "$_real" in',
+  '    /data|/data/*) ;;',
+  '    *) echo "Path escapes volume root" >&2; exit 43 ;;',
+  '  esac',
+  '  if [ -L "$_target" ]; then echo "Symlink target is not allowed" >&2; exit 43; fi',
+  '}',
+].join('\n');
+
+/**
+ * Lists immediate children of a directory inside the helper container using
+ * only directory metadata. Exit code 44 means the folder does not exist (or is
+ * a symlink, which must not be followed outside the volume).
+ */
+const LIST_SCRIPT = [
+  'set -u',
+  'rel="$1"',
+  'if [ -n "$rel" ]; then dir="/data/$rel"; else dir="/data"; fi',
+  'if [ -L "$dir" ] || [ ! -d "$dir" ]; then echo "Not a directory" >&2; exit 44; fi',
+  'real="$(realpath -- "$dir" 2>/dev/null || true)"',
+  'case "$real" in /data|/data/*) ;; *) echo "Not a directory" >&2; exit 44 ;; esac',
+  'for entry in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do',
+  '  if [ ! -e "$entry" ] && [ ! -L "$entry" ]; then continue; fi',
+  '  stat -c "%F|%s|%a|%Y|%n" "$entry" || true',
+  'done',
+].join('\n');
 
 export type FileEntry = {
   name: string;
@@ -171,37 +211,43 @@ export class FileService {
     });
   }
 
-  private relativeEntryName(entryName: string, base: string): string {
-    const clean = entryName.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
-    const baseName = base.split('/').filter(Boolean).pop() || '';
-    if (!baseName) return clean;
-    if (clean === baseName || clean === `${baseName}/`) return '';
-    if (clean.startsWith(`${baseName}/`)) return clean.slice(baseName.length + 1);
-    return clean;
-  }
-
   async list(volume: string, rawPath: string): Promise<FileEntry[]> {
     const rel = normalizePath(rawPath || '');
-    return this.withHelper(volume, async (container) => {
-      const entries = await this.getArchive(container, rel ? `/data/${rel}` : '/data');
+    return this.withHelper(volume, async (_container, name) => {
+      // List one directory level with stat instead of Docker's getArchive: the
+      // archive endpoint streams the whole subtree (world saves, libraries,
+      // mods, ...), which is slow and fails on large game-server volumes.
+      const res = await this.exec(name, LIST_SCRIPT, [rel]);
+      if (res.exitCode === 44) throw new NotFoundError('The requested file or folder was not found');
+      if (res.exitCode !== 0) {
+        throw new HttpError(500, `Unable to list folder: ${res.stderr.trim() || `exit code ${res.exitCode}`}`);
+      }
+
+      const prefix = rel ? `/data/${rel}/` : '/data/';
       const seen = new Set<string>();
       const result: FileEntry[] = [];
-      for (const entry of entries) {
-        const relName = this.relativeEntryName(entry.name, rel);
-        const parts = relName.split('/').filter(Boolean);
-        if (parts.length !== 1) continue;
-        const name = parts[0];
-        if (!name || name === INTERNAL_PREFIX || seen.has(name)) continue;
-        seen.add(name);
-        const type = entry.type === 'directory' ? 'directory' : entry.type === 'symlink' ? 'symlink' : 'file';
+      for (const line of res.stdout.split('\n')) {
+        if (!line) continue;
+        // Format: <type>|<size>|<octal mode>|<mtime epoch>|<full path> (the name may contain "|").
+        const parts = line.split('|');
+        if (parts.length < 5) continue;
+        const [kind, sizeRaw, modeRaw, mtimeRaw] = parts;
+        const fullPath = parts.slice(4).join('|');
+        if (!fullPath.startsWith(prefix)) continue;
+        const entryName = fullPath.slice(prefix.length);
+        if (!entryName || entryName.includes('/') || entryName.startsWith(INTERNAL_PREFIX) || seen.has(entryName)) continue;
+        seen.add(entryName);
+        const type = kind === 'directory' ? 'directory' : kind === 'symbolic link' ? 'symlink' : 'file';
+        const mode = Number.parseInt(modeRaw, 8);
+        const mtime = Number.parseInt(mtimeRaw, 10);
         result.push({
-          name,
-          path: joinPath(rel, name),
+          name: entryName,
+          path: joinPath(rel, entryName),
           type,
-          size: type === 'directory' ? 0 : entry.size,
-          mode: modeString(entry.mode),
-          modified_at: entry.mtime ? entry.mtime.toISOString() : null,
-          mime_type: type === 'file' ? mimeFor(name) : null,
+          size: type === 'directory' ? 0 : Number.parseInt(sizeRaw, 10) || 0,
+          mode: Number.isFinite(mode) ? modeString(mode) : '0000',
+          modified_at: Number.isFinite(mtime) && mtime > 0 ? new Date(mtime * 1000).toISOString() : null,
+          mime_type: type === 'file' ? mimeFor(entryName) : null,
         });
       }
       return result.sort((a, b) => {
@@ -214,10 +260,13 @@ export class FileService {
 
   async readFile(volume: string, rawPath: string, maxBytes = MAX_EDIT_BYTES): Promise<{ name: string; content: Buffer; mime: string; size: number }> {
     const rel = normalizePath(rawPath, false);
-    return this.withHelper(volume, async (container) => {
+    return this.withHelper(volume, async (container, name) => {
+      const check = await this.exec(name, `set -eu\n${CHECK_CONTAINED_SH}\ncheck_contained "/data/$1"`, [rel]);
+      if (check.exitCode === 43) throw new ValidationError('Symlinks and paths outside the volume cannot be read');
       const entries = await this.getArchive(container, `/data/${rel}`);
       const fileEntry = entries.find((e) => e.type !== 'directory');
       if (!fileEntry) throw new ValidationError('The path is a directory, not a file');
+      if (fileEntry.type === 'symlink' || fileEntry.type === 'link') throw new ValidationError('Symlinks cannot be opened in the editor');
       if (fileEntry.size > maxBytes) throw new HttpError(413, 'File is too large to open in the editor', 'file_too_large');
       return { name: path.posix.basename(rel), content: fileEntry.data, mime: mimeFor(rel), size: fileEntry.size };
     });
@@ -230,10 +279,13 @@ export class FileService {
     const name = normalizeName(path.posix.basename(rel));
     return this.withHelper(volume, async (container, name2) => {
       const parentRel = parent === '.' ? '' : parent;
-      if (parentRel) {
-        const mk = await this.exec(name2, 'set -eu; mkdir -p -- "/data/$1"', [parentRel]);
-        if (mk.exitCode !== 0) throw new HttpError(500, `Unable to create parent folder: ${mk.stderr}`);
-      }
+      const check = await this.exec(
+        name2,
+        `set -eu\n${CHECK_CONTAINED_SH}\ncheck_contained "/data/$1"\nif [ -n "$2" ]; then mkdir -p -- "/data/$2"; check_contained "/data/$2"; fi`,
+        [rel, parentRel],
+      );
+      if (check.exitCode === 43) throw new ValidationError('Target path escapes the volume root');
+      if (check.exitCode !== 0) throw new HttpError(500, `Unable to prepare parent folder: ${check.stderr}`);
       const archive = await this.packSingleFile(name, content, mode);
       await container.putArchive(Readable.from(archive), { path: parentRel ? `/data/${parentRel}` : '/data' });
       return { path: rel, size: content.length };
@@ -257,7 +309,8 @@ export class FileService {
   async mkdir(volume: string, rawPath: string): Promise<void> {
     const rel = normalizePath(rawPath, false);
     await this.withHelper(volume, async (_c, name) => {
-      const res = await this.exec(name, 'set -eu; mkdir -p -- "/data/$1"', [rel]);
+      const res = await this.exec(name, `set -eu\n${CHECK_CONTAINED_SH}\ncheck_contained "/data/$1"\nmkdir -p -- "/data/$1"`, [rel]);
+      if (res.exitCode === 43) throw new ValidationError('Folder path escapes the volume root');
       if (res.exitCode !== 0) throw new HttpError(422, res.stderr.trim() || 'Unable to create folder');
     });
   }
@@ -265,7 +318,12 @@ export class FileService {
   async delete(volume: string, rawPath: string): Promise<void> {
     const rel = normalizePath(rawPath, false);
     await this.withHelper(volume, async (_c, name) => {
-      const res = await this.exec(name, 'set -eu; rm -rf -- "/data/$1"', [rel]);
+      const res = await this.exec(
+        name,
+        `set -eu\n${CHECK_CONTAINED_SH}\nparent="$(dirname -- "/data/$1")"\ncheck_contained "$parent"\nrm -rf -- "/data/$1"`,
+        [rel],
+      );
+      if (res.exitCode === 43) throw new ValidationError('Target path escapes the volume root');
       if (res.exitCode !== 0) throw new HttpError(422, res.stderr.trim() || 'Unable to delete item');
     });
   }
@@ -275,7 +333,12 @@ export class FileService {
     const to = normalizePath(rawTo, false);
     if (to === from || to.startsWith(`${from}/`)) throw new ValidationError('Cannot move a folder into itself');
     await this.withHelper(volume, async (_c, name) => {
-      const res = await this.exec(name, 'set -eu; target="/data/$2"; mkdir -p -- "$(dirname -- "$target")"; mv -- "/data/$1" "$target"', [from, to]);
+      const res = await this.exec(
+        name,
+        `set -eu\n${CHECK_CONTAINED_SH}\ncheck_contained "$(dirname -- "/data/$1")"\ncheck_contained "/data/$2"\ntarget="/data/$2"\nmkdir -p -- "$(dirname -- "$target")"\ncheck_contained "$(dirname -- "$target")"\nmv -- "/data/$1" "$target"`,
+        [from, to],
+      );
+      if (res.exitCode === 43) throw new ValidationError('Move path escapes the volume root');
       if (res.exitCode !== 0) throw new HttpError(422, res.stderr.trim() || 'Unable to move item');
     });
   }
@@ -284,7 +347,8 @@ export class FileService {
     const rel = normalizePath(rawPath, false);
     if (!/^[0-7]{3,4}$/.test(mode)) throw new ValidationError('Permissions must be an octal mode such as 644 or 0755');
     await this.withHelper(volume, async (_c, name) => {
-      const res = await this.exec(name, 'set -eu; chmod "$1" -- "/data/$2"', [mode, rel]);
+      const res = await this.exec(name, `set -eu\n${CHECK_CONTAINED_SH}\ncheck_contained "/data/$2"\nchmod "$1" -- "/data/$2"`, [mode, rel]);
+      if (res.exitCode === 43) throw new ValidationError('Target path escapes the volume root');
       if (res.exitCode !== 0) throw new HttpError(422, res.stderr.trim() || 'Unable to change permissions');
     });
   }
@@ -297,6 +361,23 @@ export class FileService {
     if (res.exitCode !== 0) throw new HttpError(500, res.stderr.trim() || 'Archive tools are unavailable');
   }
 
+  private async assertSafeZipInHelper(containerName: string, relArchive: string): Promise<void> {
+    const inspect = await this.exec(
+      containerName,
+      'set -eu; unzip -Z "/data/$1" | awk \'/^[a-z-]{10}/ { if (substr($1,1,1)=="l") { print "SYMLINK"; exit 45 } }\'; unzip -Z1 "/data/$1"',
+      [relArchive],
+    );
+    if (inspect.exitCode === 45) throw new ValidationError('Symbolic links are not allowed in ZIP archives');
+    if (inspect.exitCode !== 0) throw new ValidationError(inspect.stderr.trim() || 'Unable to inspect ZIP archive');
+    for (const rawLine of inspect.stdout.split('\n')) {
+      const entry = rawLine.replace(/\\/g, '/').trim();
+      if (!entry) continue;
+      if (entry.startsWith('/') || /^[a-zA-Z]:\//.test(entry) || /(^|\/)\.\.(\/|$)/.test(entry)) {
+        throw new ValidationError('The ZIP archive contains an unsafe path');
+      }
+    }
+  }
+
   async unzip(volume: string, rawArchive: string, rawDestination = ''): Promise<void> {
     const archive = normalizePath(rawArchive, false);
     const destination = normalizePath(rawDestination || '');
@@ -305,6 +386,9 @@ export class FileService {
       async (container, name) => {
         await this.ensureZipTools(name);
         const destArg = destination || '.';
+        const check = await this.exec(name, `set -eu\n${CHECK_CONTAINED_SH}\ncheck_contained "/data/$1"\ncheck_contained "/data/$2"`, [archive, destArg]);
+        if (check.exitCode === 43) throw new ValidationError('Archive path escapes the volume root');
+        await this.assertSafeZipInHelper(name, archive);
         const res = await this.exec(name, 'set -eu; mkdir -p -- "/data/$2"; unzip -o -q "/data/$1" -d "/data/$2"', [archive, destArg]);
         if (res.exitCode !== 0) throw new HttpError(422, res.stderr.trim() || 'Unable to extract archive');
         void container;
@@ -327,6 +411,9 @@ export class FileService {
         await this.ensureZipTools(name);
         const destArg = destination || '.';
         try {
+          const check = await this.exec(name, `set -eu\n${CHECK_CONTAINED_SH}\ncheck_contained "/data/$1"`, [destArg]);
+          if (check.exitCode === 43) throw new ValidationError('Destination path escapes the volume root');
+          await this.assertSafeZipInHelper(name, temp);
           const res = await this.exec(name, 'set -eu; mkdir -p -- "/data/$2"; unzip -o -q "/data/$1" -d "/data/$2"', [temp, destArg]);
           if (res.exitCode !== 0) throw new HttpError(422, res.stderr.trim() || 'Unable to extract archive');
         } finally {
@@ -344,13 +431,103 @@ export class FileService {
       async (_c, name) => {
         await this.ensureZipTools(name);
         const displayName = source ? path.posix.basename(source) : 'volume';
-        const script = 'set -eu; rm -f /tmp/cp-archive.zip; if [ -n "$1" ]; then cd /data && zip -qr /tmp/cp-archive.zip "$1"; else cd /data && zip -qr /tmp/cp-archive.zip . -x ".cloud-panel-tmp/*"; fi; base64 /tmp/cp-archive.zip; rm -f /tmp/cp-archive.zip';
+        const script = [
+          'set -eu',
+          CHECK_CONTAINED_SH,
+          'rm -f /tmp/cp-archive.zip',
+          'if [ -n "$1" ]; then',
+          '  check_contained "/data/$1"',
+          '  cd /data && zip -qry /tmp/cp-archive.zip "./$1"',
+          'else',
+          '  cd /data && zip -qry /tmp/cp-archive.zip . -x ".cloud-panel-tmp/*"',
+          'fi',
+          'base64 /tmp/cp-archive.zip',
+          'rm -f /tmp/cp-archive.zip',
+        ].join('\n');
         const res = await this.exec(name, script, [source]);
+        if (res.exitCode === 43) throw new ValidationError('Download path escapes the volume root');
         if (res.exitCode !== 0) throw new HttpError(422, res.stderr.trim() || 'Unable to create archive');
         const b64 = res.stdout.replace(/\s+/g, '');
         return { filename: `${displayName}.zip`, content: Buffer.from(b64, 'base64') };
       },
       'bridge',
     );
+  }
+
+  /**
+   * Validate a gzipped tar archive in pure Node.js before extraction: rejects
+   * symlinks, hardlinks, device nodes, absolute paths, and `..` traversal.
+   */
+  async assertSafeTarGz(tarPath: string): Promise<void> {
+    await new Promise<void>((resolve, reject) => {
+      const source = createReadStream(tarPath);
+      const gunzip = zlib.createGunzip();
+      const extract = tar.extract();
+      let settled = false;
+      let count = 0;
+      const fail = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        source.destroy();
+        gunzip.destroy();
+        extract.destroy();
+        reject(err);
+      };
+      extract.on('entry', (header, stream, next) => {
+        count += 1;
+        if (count > 50_000) {
+          stream.resume();
+          fail(new ValidationError('Archive contains too many entries'));
+          return;
+        }
+        const entryType = header.type;
+        if (entryType !== 'file' && entryType !== 'directory') {
+          stream.resume();
+          fail(new ValidationError(`Archive entry type "${entryType}" is not allowed`));
+          return;
+        }
+        const normalized = String(header.name || '').replace(/\\/g, '/').replace(/^\.\//, '');
+        if (normalized.startsWith('/') || /^[a-zA-Z]:\//.test(normalized) || /(^|\/)\.\.(\/|$)/.test(normalized) || normalized.includes('\0')) {
+          stream.resume();
+          fail(new ValidationError('Archive contains an unsafe path'));
+          return;
+        }
+        stream.resume();
+        next();
+      });
+      extract.on('finish', () => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      });
+      source.on('error', (e) => fail(new ValidationError(`Unable to read archive: ${errorMessage(e)}`)));
+      gunzip.on('error', () => fail(new ValidationError('Invalid gzip archive')));
+      extract.on('error', () => fail(new ValidationError('Invalid tar archive')));
+      source.pipe(gunzip).pipe(extract);
+    });
+  }
+
+  /**
+   * Extract a gzipped or plain tar archive directly into the volume root (/data).
+   * Used to sync uploaded/deployed project source files into the Files tab so users
+   * can immediately browse, edit, and redeploy them.
+   */
+  async syncTarArchive(volume: string, tarPath: string, clean = false): Promise<{ synced: boolean }> {
+    await this.assertSafeTarGz(tarPath);
+    return this.withHelper(volume, async (container, name) => {
+      if (clean) {
+        const rm = await this.exec(
+          name,
+          'set -eu; find /data -mindepth 1 -maxdepth 1 ! -name "$1" -exec rm -rf -- {} +',
+          [INTERNAL_PREFIX],
+        );
+        if (rm.exitCode !== 0) {
+          throw new HttpError(500, rm.stderr.trim() || 'Unable to clean volume before syncing files');
+        }
+      }
+      await container.putArchive(createReadStream(tarPath), { path: '/data' });
+      return { synced: true };
+    });
   }
 }

@@ -14,13 +14,19 @@ const ThemeContext = React.createContext<ThemeContextValue>({ theme: 'light', se
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [theme, setThemeState] = React.useState<Theme>('light');
+  const hydratedRef = React.useRef(false);
 
   React.useEffect(() => {
     const stored = (localStorage.getItem('cloud-panel-theme') as Theme | null) || 'light';
-    setThemeState(stored === 'dark' ? 'dark' : 'light');
+    const next: Theme = stored === 'dark' ? 'dark' : 'light';
+    hydratedRef.current = true;
+    document.documentElement.classList.toggle('dark', next === 'dark');
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- apply the persisted client theme after hydration
+    setThemeState(next);
   }, []);
 
   React.useEffect(() => {
+    if (!hydratedRef.current) return;
     document.documentElement.classList.toggle('dark', theme === 'dark');
     localStorage.setItem('cloud-panel-theme', theme);
   }, [theme]);
@@ -71,10 +77,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   React.useEffect(() => {
-    void refresh();
+    const timer = window.setTimeout(() => void refresh(), 0);
     const onUnauthorized = () => setUser(null);
     window.addEventListener('cloud:unauthorized', onUnauthorized);
-    return () => window.removeEventListener('cloud:unauthorized', onUnauthorized);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('cloud:unauthorized', onUnauthorized);
+    };
   }, [refresh]);
 
   const login = React.useCallback(async (payload: { email: string; password: string; remember?: boolean }) => {

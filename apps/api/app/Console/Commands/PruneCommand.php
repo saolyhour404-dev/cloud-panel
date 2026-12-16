@@ -33,7 +33,25 @@ class PruneCommand extends Command
             }
         }
 
-        $this->info("Pruned {$metrics} metric rows, {$backupCount} expired backups, {$removedDirs} workspace(s).");
+        // Abandoned Modrinth download temp files / modpack working directories.
+        $removedModrinth = 0;
+        $modrinthRoot = storage_path('app/modrinth');
+        if (is_dir($modrinthRoot)) {
+            $cutoff = now()->subHours(24)->getTimestamp();
+            foreach (scandir($modrinthRoot) ?: [] as $entry) {
+                if ($entry === '.' || $entry === '..') {
+                    continue;
+                }
+                $full = $modrinthRoot.DIRECTORY_SEPARATOR.$entry;
+                $mtime = @filemtime($full) ?: 0;
+                if ($mtime > 0 && $mtime < $cutoff) {
+                    is_dir($full) ? File::deleteDirectory($full) : @unlink($full);
+                    $removedModrinth++;
+                }
+            }
+        }
+
+        $this->info("Pruned {$metrics} metric rows, {$backupCount} expired backups, {$removedDirs} workspace(s), {$removedModrinth} Modrinth temp file(s).");
 
         return self::SUCCESS;
     }

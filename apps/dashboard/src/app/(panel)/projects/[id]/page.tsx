@@ -6,19 +6,21 @@ import { useParams, useRouter } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import {
-  AlertTriangle, ArrowLeft, ArrowUpRight, CheckCircle2, Clock, Copy, Cpu, Database, ExternalLink, FileCode2, FolderKanban, GitBranch,
-  Globe2, HardDrive, History, KeyRound, Layers, MemoryStick, MoreHorizontal, Play, Plus, RefreshCw, Rocket, RotateCw, ScrollText,
-  Settings2, Square, SquareTerminal, Terminal, Trash2, XCircle,
+  AlertTriangle, ArrowLeft, ArrowUpRight, CheckCircle2, Clock, Copy, Cpu, Database, Download, ExternalLink, FileArchive, FileCode2, FolderKanban, GitBranch,
+  Globe2, HardDrive, History, KeyRound, Layers, MemoryStick, MoreHorizontal, Play, Plus, Puzzle, RefreshCw, Rocket, RotateCw, ScrollText,
+  Settings2, Sparkles, Square, SquareTerminal, Terminal, Trash2, Upload, UploadCloud, XCircle,
 } from 'lucide-react';
 import {
   cn, DEPLOYMENT_STATUS_LABELS, formatBytes, formatCpu, formatDate, formatDuration, formatMb, getErrorMessage, PROJECT_STATUS_LABELS,
   PROJECT_STATUS_TONES, relativeTime,
 } from '@cloud-panel/shared';
-import type { Deployment, EnvironmentVariable, Project } from '@cloud-panel/types';
-import { ApiError, nodesApi, projectsApi } from '@/lib/api';
+import type { Addon, Deployment, EnvironmentVariable, Project } from '@cloud-panel/types';
+import { addonsApi, ApiError, nodesApi, projectsApi, templatesApi } from '@/lib/api';
+import { AddonPicker, addonLabel, addonsSupportedFor } from '@/components/addon-picker';
 import { ConnectDomainDialog, EditDomainDialog, type DomainWithExtra } from '@/components/domain-dialogs';
 import { PageHeader, EmptyState, ErrorState, RuntimeMark, StatCard, KeyValue, CopyButton, ConfirmDialog, NameConfirmDialog, CodeBlock } from '@/components/shared';
 import { FileManager } from '@/components/file-manager';
+import { AutoScrollLogBox } from '@/components/log-viewer';
 import { TerminalPane } from '@/components/terminal-pane';
 import { Button } from '@/components/ui/button';
 import { Badge, StatusBadge } from '@/components/ui/badge';
@@ -49,7 +51,10 @@ export default function ProjectDetailPage() {
   const queryClient = useQueryClient();
   const [tab, setTab] = React.useState('overview');
   const [logsAutoRefresh, setLogsAutoRefresh] = React.useState(true);
+  const [logsAutoScroll, setLogsAutoScroll] = React.useState(true);
+  const [buildLogAutoScroll, setBuildLogAutoScroll] = React.useState(true);
   const [logsTail, setLogsTail] = React.useState(250);
+  const [filesEdited, setFilesEdited] = React.useState(false);
   const [openDeployment, setOpenDeployment] = React.useState<Deployment | null>(null);
   const [rollbackTarget, setRollbackTarget] = React.useState<Deployment | null>(null);
   const [deleteOpen, setDeleteOpen] = React.useState(false);
@@ -57,33 +62,69 @@ export default function ProjectDetailPage() {
   const [deleteForce, setDeleteForce] = React.useState(false);
   const [envDialog, setEnvDialog] = React.useState<{ open: boolean; variable?: EnvironmentVariable }>({ open: false });
   const [envForm, setEnvForm] = React.useState({ key: '', value: '', is_secret: false, build_time: false });
+  const [envImportOpen, setEnvImportOpen] = React.useState(false);
+  const [envImportText, setEnvImportText] = React.useState('');
+  const [envImportOverwrite, setEnvImportOverwrite] = React.useState(true);
+  const [envImportAutoSecret, setEnvImportAutoSecret] = React.useState(true);
   const [envDelete, setEnvDelete] = React.useState<EnvironmentVariable | null>(null);
   const [connectDomainOpen, setConnectDomainOpen] = React.useState(false);
   const [editDomain, setEditDomain] = React.useState<DomainWithExtra | null>(null);
+  const [terminalMode, setTerminalMode] = React.useState<'shell' | 'console'>('shell');
 
   const projectQuery = useQuery({
     queryKey: ['project', id],
     queryFn: () => projectsApi.get(id),
     refetchInterval: (query) => (['deploying', 'building'].includes((query.state.data as Project | undefined)?.status || '') ? 2500 : false),
+    refetchIntervalInBackground: false,
   });
   const project = projectQuery.data;
   const nodesQuery = useQuery({ queryKey: ['nodes'], queryFn: nodesApi.list });
+  const addonsQuery = useQuery({ queryKey: ['addons'], queryFn: addonsApi.catalog, staleTime: 5 * 60 * 1000 });
+  const addonCatalog = addonsQuery.data ?? [];
   const deploymentsQuery = useQuery({ queryKey: ['project-deployments', id], queryFn: () => projectsApi.deployments(id), enabled: Boolean(project) });
-  const logsQuery = useQuery({ queryKey: ['project-logs', id, logsTail], queryFn: () => projectsApi.logs(id, logsTail), enabled: tab === 'logs', refetchInterval: tab === 'logs' && logsAutoRefresh ? 4000 : false });
+  const logsQuery = useQuery({ queryKey: ['project-logs', id, logsTail], queryFn: () => projectsApi.logs(id, logsTail), enabled: tab === 'logs', refetchInterval: tab === 'logs' && logsAutoRefresh ? 4000 : false, refetchIntervalInBackground: false });
   const envQuery = useQuery({ queryKey: ['project-env', id], queryFn: () => projectsApi.env(id), enabled: tab === 'environment' });
+  const [showFullBuildLog, setShowFullBuildLog] = React.useState(false);
   const deploymentDetailQuery = useQuery({
     queryKey: ['deployment', openDeployment?.id, openDeployment?.project_id],
     queryFn: () => projectsApi.deployment(openDeployment!.project_id, openDeployment!.id),
     enabled: Boolean(openDeployment),
-    refetchInterval: (query) => (ACTIVE_STATUSES.includes((query.state.data as Deployment | undefined)?.status || '') ? 2000 : false),
+    refetchInterval: (query) => (ACTIVE_STATUSES.includes((query.state.data as Deployment | undefined)?.status || '') ? 2500 : false),
+    refetchIntervalInBackground: false,
   });
 
   const refreshProject = () => {
     void queryClient.invalidateQueries({ queryKey: ['project', id] });
     void queryClient.invalidateQueries({ queryKey: ['project-deployments', id] });
+    void queryClient.invalidateQueries({ queryKey: ['files', `project:${id}`] });
     void queryClient.invalidateQueries({ queryKey: ['projects'] });
     void queryClient.invalidateQueries({ queryKey: ['overview'] });
   };
+
+  const prevStatusRef = React.useRef<string | undefined>(undefined);
+  React.useEffect(() => {
+    const currentStatus = project?.status;
+    if (prevStatusRef.current === 'deploying' && currentStatus && currentStatus !== 'deploying') {
+      void queryClient.invalidateQueries({ queryKey: ['files', `project:${id}`] });
+      void queryClient.invalidateQueries({ queryKey: ['project-deployments', id] });
+    }
+    prevStatusRef.current = currentStatus;
+  }, [project?.status, id, queryClient]);
+
+  const deployFromFilesMutation = useMutation({
+    mutationFn: () => projectsApi.deployFromFiles(id),
+    onSuccess: (res) => {
+      setFilesEdited(false);
+      toast.success('Deployment queued from edited files', { description: res.message });
+      refreshProject();
+      setTab('deployments');
+      if (res.data) {
+        setBuildLogAutoScroll(true);
+        setOpenDeployment(res.data);
+      }
+    },
+    onError: (error) => toast.error(error instanceof ApiError ? Object.values(error.errors)[0]?.[0] || error.message : getErrorMessage(error)),
+  });
 
   const actionMutation = useMutation({
     mutationFn: async (action: 'deploy' | 'rebuild' | 'restart' | 'start' | 'stop') => {
@@ -105,6 +146,49 @@ export default function ProjectDetailPage() {
     onSuccess: () => { toast.success('Rollback queued', { description: 'The previous image is being started as a new deployment.' }); setRollbackTarget(null); refreshProject(); setTab('deployments'); },
     onError: (error) => toast.error(getErrorMessage(error)),
   });
+
+  const cancelDeployMutation = useMutation({
+    mutationFn: (deploymentId: string) => projectsApi.cancelDeployment(id, deploymentId),
+    onSuccess: (res) => { toast.success(res.message); refreshProject(); void queryClient.invalidateQueries({ queryKey: ['deployment'] }); },
+    onError: (error) => toast.error(getErrorMessage(error)),
+  });
+
+  const detectProjectMutation = useMutation({
+    mutationFn: (apply: boolean) => projectsApi.detectProject(id, apply),
+    onSuccess: (res) => {
+      toast.success('Auto-detection complete', { description: res.message, duration: 5000 });
+      refreshProject();
+    },
+    onError: (error) => toast.error(error instanceof ApiError ? Object.values(error.errors)[0]?.[0] || error.message : getErrorMessage(error)),
+  });
+
+  const envImportMutation = useMutation({
+    mutationFn: () => projectsApi.importEnv(id, { content: envImportText, overwrite: envImportOverwrite, auto_secret: envImportAutoSecret }),
+    onSuccess: (res) => {
+      toast.success('Environment variables imported', { description: res.message });
+      setEnvImportOpen(false);
+      setEnvImportText('');
+      void queryClient.invalidateQueries({ queryKey: ['project-env', id] });
+      refreshProject();
+    },
+    onError: (error) => toast.error(error instanceof ApiError ? Object.values(error.errors)[0]?.[0] || error.message : getErrorMessage(error)),
+  });
+
+  const exportEnv = async () => {
+    try {
+      const res = await projectsApi.exportEnv(id, false);
+      const blob = new Blob([res.content], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = res.filename || `${p?.slug || 'project'}.env`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success(`Exported ${res.count} variable(s)`);
+    } catch (error) {
+      toast.error(getErrorMessage(error));
+    }
+  };
 
   const deleteMutation = useMutation({
     mutationFn: () => projectsApi.remove(id, { remove_volume: deleteVolume, force: deleteForce }),
@@ -144,7 +228,8 @@ export default function ProjectDetailPage() {
   const isActive = Boolean(latest && ACTIVE_STATUSES.includes(latest.status) && p.status === 'deploying');
   const envVars: EnvironmentVariable[] = envQuery.data ?? p.environment_variables ?? [];
   const firstDomain = p.domains?.find((d) => d.verified_at);
-  const appUrl = firstDomain ? `${firstDomain.ssl_enabled && !/\.(test|localhost|local|internal)$/.test(firstDomain.host.replace(/^\*\./, '')) ? 'https' : 'http'}://${firstDomain.host.replace(/^\*\./, 'www.')}` : null;
+  const directUrl = p.direct_url || (p.host_port ? `http://${p.public_host || 'your-vps-ip'}:${p.host_port}` : null);
+  const appUrl = firstDomain ? `${firstDomain.ssl_enabled && !/\.(test|localhost|local|internal)$/.test(firstDomain.host.replace(/^\*\./, '')) ? 'https' : 'http'}://${firstDomain.host.replace(/^\*\./, 'www.')}` : directUrl;
   const deployments = deploymentsQuery.data?.data ?? [];
 
   return (
@@ -166,7 +251,8 @@ export default function ProjectDetailPage() {
             <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
               <span className="flex items-center gap-1.5"><Layers className="size-3.5" /> {p.runtime === 'auto' ? 'Auto-detect' : p.runtime}{p.runtime_version ? ` ${p.runtime_version}` : ''}</span>
               <span className="flex items-center gap-1.5"><ServerIcon /> {p.node?.name || 'No node assigned'}</span>
-              <span className="flex items-center gap-1.5 font-mono">:{p.port}</span>
+              <span className="flex items-center gap-1.5 font-mono">container :{p.port}</span>
+              {p.host_port ? <span className="flex items-center gap-1.5 font-mono">public :{p.host_port}</span> : null}
               <span className="flex items-center gap-1.5"><Clock className="size-3.5" /> Updated {relativeTime(p.updated_at)}</span>
             </div>
           </div>
@@ -209,9 +295,10 @@ export default function ProjectDetailPage() {
                   <p className="text-xs text-muted-foreground">The current production container stays live until the new one passes its health check.</p>
                 </div>
               </div>
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2.5">
                 <span className="font-mono text-sm font-semibold text-primary">{latest.progress}%</span>
-                <Button size="sm" variant="secondary" onClick={() => { setTab('deployments'); setOpenDeployment(latest); }}>View live logs</Button>
+                <Button size="sm" variant="secondary" onClick={() => { setTab('deployments'); setBuildLogAutoScroll(true); setOpenDeployment(latest); }}>View live logs</Button>
+                <Button size="sm" variant="destructive-outline" loading={cancelDeployMutation.isPending} onClick={() => cancelDeployMutation.mutate(latest.id)}><XCircle /> Cancel</Button>
               </div>
             </div>
             <Progress value={latest.progress} className="mt-3 h-1.5" />
@@ -224,12 +311,15 @@ export default function ProjectDetailPage() {
           <CardContent className="flex flex-col gap-3 p-4 pt-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-start gap-3">
               <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-success/10 text-success"><CheckCircle2 className="size-4" /></span>
-              <div>
-                <p className="text-[13.5px] font-medium text-foreground">Deployment #{p.active_deployment.number} is live internally</p>
-                <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">Connect a domain to serve this app publicly with a free Let&apos;s Encrypt HTTPS certificate. You can edit the port, redirects, path prefix and headers any time.</p>
+              <div className="min-w-0">
+                <p className="text-[13.5px] font-medium text-foreground">Deployment #{p.active_deployment.number} is live on your VPS</p>
+                <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">Direct access: {directUrl ? <a href={directUrl} target="_blank" rel="noreferrer" className="break-all font-mono font-medium text-primary underline underline-offset-2">{directUrl}</a> : <span className="font-mono">http://your-vps-ip:{p.host_port || 'auto'}</span>}. Change the public port in Settings, or connect a domain for automatic HTTPS.</p>
               </div>
             </div>
-            <Button size="sm" className="shrink-0" onClick={() => setConnectDomainOpen(true)}><Globe2 /> Connect domain</Button>
+            <div className="flex shrink-0 flex-wrap gap-2">
+              {directUrl && p.host_port ? <Button size="sm" variant="secondary" asChild><a href={directUrl} target="_blank" rel="noreferrer"><ExternalLink /> Open direct URL</a></Button> : null}
+              <Button size="sm" className="shrink-0" onClick={() => setConnectDomainOpen(true)}><Globe2 /> Connect domain</Button>
+            </div>
           </CardContent>
         </Card>
       ) : null}
@@ -265,16 +355,41 @@ export default function ProjectDetailPage() {
 
           <div className="grid gap-4 xl:grid-cols-3">
             <Card className="xl:col-span-2">
-              <CardHeader className="flex-row items-center justify-between space-y-0">
+              <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0">
                 <div><CardTitle>Runtime configuration</CardTitle><CardDescription>How this project is built, started and routed</CardDescription></div>
-                <Button variant="ghost" size="sm" onClick={() => setTab('settings')}><Settings2 /> Edit</Button>
+                <div className="flex items-center gap-1.5">
+                  {p.deployment_method !== 'image' ? (
+                    <Button variant="secondary" size="sm" loading={detectProjectMutation.isPending} onClick={() => detectProjectMutation.mutate(true)}>
+                      <Sparkles className="size-3.5" /> Auto-detect startup
+                    </Button>
+                  ) : null}
+                  <Button variant="ghost" size="sm" onClick={() => setTab('settings')}><Settings2 /> Edit</Button>
+                </div>
               </CardHeader>
               <CardContent>
                 <dl className="grid gap-x-8 sm:grid-cols-2 lg:grid-cols-3">
                   <KeyValue label="Runtime"><span className="capitalize">{p.runtime === 'auto' ? 'Auto-detect' : p.runtime.replace('_', ' ')}</span>{p.runtime_version ? ` · ${p.runtime_version}` : ''}</KeyValue>
                   <KeyValue label="Deployment method"><span className="capitalize">{p.deployment_method.replace('_', ' ')}</span></KeyValue>
                   <KeyValue label="Container port"><span className="font-mono">{p.port}</span></KeyValue>
-                  <KeyValue label="Start command"><span className="break-all font-mono text-xs">{p.start_command || (p.build_config.start_command as string) || 'Image / runtime default'}</span></KeyValue>
+                  <KeyValue label="Public direct URL">
+                    {directUrl ? (
+                      <span className="inline-flex max-w-full items-center gap-1.5">
+                        <a href={directUrl} target="_blank" rel="noreferrer" className="truncate font-mono text-xs text-primary underline underline-offset-2">{directUrl}</a>
+                        <CopyButton value={directUrl} />
+                      </span>
+                    ) : <span className="text-muted-foreground">Allocated when deployed</span>}
+                  </KeyValue>
+                  <KeyValue label="Start command"><span className="break-all font-mono text-xs">{p.start_command || (p.build_config.start_command as string) || p.detected_meta?.effective_start_command || p.detected_meta?.start_command || 'Image / runtime default'}</span></KeyValue>
+                  <KeyValue label="Add-ons">
+                    {p.addons && p.addons.length > 0 ? (
+                      <span className="flex flex-wrap gap-1.5">{p.addons.map((addonId) => <Badge key={addonId} variant="secondary">{addonLabel(addonCatalog, addonId)}</Badge>)}</span>
+                    ) : <span className="text-muted-foreground">None</span>}
+                  </KeyValue>
+                  <KeyValue label="Detected runtime"><span className="capitalize">{p.detected_meta?.runtime || (p.runtime === 'auto' ? 'Detected on first deploy' : p.runtime)}</span>{p.detected_meta?.package_manager ? ` · ${p.detected_meta.package_manager}` : ''}</KeyValue>
+                  <KeyValue label="Install command"><span className="break-all font-mono text-xs">{p.detected_meta?.install_command || 'Runtime default'}</span></KeyValue>
+                  <KeyValue label="Build command"><span className="break-all font-mono text-xs">{(p.build_config.build_command as string) || p.detected_meta?.build_command || 'None / runtime default'}</span></KeyValue>
+                  {p.detected_meta?.entrypoint ? <KeyValue label="Entrypoint"><span className="break-all font-mono text-xs">{p.detected_meta.entrypoint}</span></KeyValue> : null}
+                  {p.detected_meta?.detected_files && p.detected_meta.detected_files.length > 0 ? <KeyValue label="Detected from"><span className="break-all font-mono text-xs">{p.detected_meta.detected_files.join(', ')}</span></KeyValue> : null}
                   <KeyValue label="Health check"><span className="font-mono text-xs">{p.health_path || 'Running state only'}</span> <span className="text-xs text-muted-foreground">· {p.health_check_grace_seconds}s grace</span></KeyValue>
                   <KeyValue label="Source">
                     {p.repo_url ? <span className="inline-flex max-w-full items-center gap-1.5"><GitBranch className="size-3.5 shrink-0" /><span className="truncate text-xs">{p.repo_url}</span></span> : p.image ? <span className="break-all font-mono text-xs">{p.image}</span> : <span className="text-muted-foreground">Uploaded archive</span>}
@@ -345,6 +460,19 @@ export default function ProjectDetailPage() {
 
         {/* Deployments */}
         <TabsContent value="deployments" className="space-y-4">
+          {['zip', 'local'].includes(p.deployment_method) ? (
+            <DropDeployCard
+              project={p}
+              disabled={p.status === 'deploying'}
+              onDeployed={(deployment) => {
+                refreshProject();
+                if (deployment) {
+                  setBuildLogAutoScroll(true);
+                  setOpenDeployment(deployment);
+                }
+              }}
+            />
+          ) : null}
           <Card className="overflow-hidden">
             <CardHeader className="flex-row items-center justify-between space-y-0">
               <div><CardTitle>Deployment history</CardTitle><CardDescription>Every build is isolated. A failed deployment never replaces the live container.</CardDescription></div>
@@ -383,7 +511,7 @@ export default function ProjectDetailPage() {
                             <p>{relativeTime(d.created_at)}</p>
                             <p className="font-mono">{d.duration_seconds !== null && d.duration_seconds !== undefined ? formatDuration(d.duration_seconds) : active ? 'in progress' : '—'}</p>
                           </div>
-                          <Button variant="secondary" size="sm" onClick={() => setOpenDeployment(d)}><ScrollText /> Logs</Button>
+                          <Button variant="secondary" size="sm" onClick={() => { setBuildLogAutoScroll(true); setOpenDeployment(d); }}><ScrollText /> Logs</Button>
                           {d.status === 'success' && !isCurrent && d.image_tag ? (
                             <Button variant="outline" size="sm" onClick={() => setRollbackTarget(d)}><History /> Rollback</Button>
                           ) : null}
@@ -410,24 +538,35 @@ export default function ProjectDetailPage() {
                   <option value={100}>Last 100 lines</option><option value={250}>Last 250 lines</option><option value={500}>Last 500 lines</option><option value={1000}>Last 1000 lines</option><option value={2000}>Last 2000 lines</option>
                 </select>
                 <label className="flex h-8 cursor-pointer items-center gap-2 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 text-xs text-slate-300"><input type="checkbox" checked={logsAutoRefresh} onChange={(e) => setLogsAutoRefresh(e.target.checked)} className="size-3.5 accent-[#7c5cff]" /> Auto-refresh</label>
+                <label className="flex h-8 cursor-pointer items-center gap-2 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 text-xs text-slate-300"><input type="checkbox" checked={logsAutoScroll} onChange={(e) => setLogsAutoScroll(e.target.checked)} className="size-3.5 accent-[#7c5cff]" /> Auto-scroll</label>
                 <Button variant="ghost" size="sm" className="h-8 text-slate-400 hover:bg-white/[0.06] hover:text-slate-100" onClick={() => void logsQuery.refetch()}><RefreshCw className={logsQuery.isFetching ? 'animate-spin' : ''} /> Refresh</Button>
                 <CopyButton value={logsQuery.data?.logs || ''} label="Copy" size="sm" className="h-8 text-slate-400 hover:bg-white/[0.06] hover:text-slate-100" />
               </div>
             </div>
-            <div className="max-h-[560px] min-h-[320px] overflow-auto p-4 font-mono text-[12.5px] leading-relaxed text-slate-300">
+            <AutoScrollLogBox
+              watchValue={logsQuery.data?.logs || ''}
+              autoScroll={logsAutoScroll}
+              onAutoScrollChange={setLogsAutoScroll}
+              className="h-[540px]"
+              scrollClassName="p-4 font-mono text-[12.5px] leading-relaxed text-slate-300"
+            >
               {logsQuery.isLoading ? <p className="text-slate-500">Loading logs…</p> : logsQuery.error ? <p className="text-red-400">{getErrorMessage(logsQuery.error)}</p> : logsQuery.data?.available ? (
                 logsQuery.data.logs ? <pre className="whitespace-pre-wrap break-words">{logsQuery.data.logs}</pre> : <p className="text-slate-500">The container has not written any logs yet.</p>
               ) : <p className="text-slate-400">{logsQuery.data?.message || 'Logs are not available for this project yet. Deploy it first.'}</p>}
-            </div>
+            </AutoScrollLogBox>
           </Card>
         </TabsContent>
 
         {/* Environment */}
         <TabsContent value="environment" className="space-y-4">
           <Card className="overflow-hidden">
-            <CardHeader className="flex-row items-center justify-between space-y-0">
-              <div><CardTitle>Environment variables</CardTitle><CardDescription>Encrypted at rest. Redeploy the project after changing values to apply them.</CardDescription></div>
-              <Button size="sm" onClick={() => { setEnvForm({ key: '', value: '', is_secret: false, build_time: false }); setEnvDialog({ open: true }); }}><Plus /> Add variable</Button>
+            <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0">
+              <div><CardTitle>Environment variables</CardTitle><CardDescription>Encrypted at rest. Paste a full <code className="font-mono">.env</code> file or edit individual keys. Redeploy after changes.</CardDescription></div>
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" variant="secondary" onClick={() => { setEnvImportText(''); setEnvImportOpen(true); }}><Upload /> Bulk import .env</Button>
+                {envVars.length > 0 ? <Button size="sm" variant="secondary" onClick={() => void exportEnv()}><Download /> Export .env</Button> : null}
+                <Button size="sm" onClick={() => { setEnvForm({ key: '', value: '', is_secret: false, build_time: false }); setEnvDialog({ open: true }); }}><Plus /> Add variable</Button>
+              </div>
             </CardHeader>
             <CardContent className="px-0 pb-2 pt-0">
               {envQuery.isLoading ? <div className="space-y-2 p-5">{[...Array(3)].map((_, i) => <Skeleton key={i} className="h-11 w-full" />)}</div> : envVars.length === 0 ? (
@@ -458,30 +597,102 @@ export default function ProjectDetailPage() {
         </TabsContent>
 
         {/* Files */}
-        <TabsContent value="files">
-          <FileManager target={{ kind: 'project', id }} title={`Persistent files — ${p.name}`} />
+        <TabsContent value="files" className="space-y-4">
+          {['zip', 'local'].includes(p.deployment_method) ? (
+            <DropDeployCard
+              project={p}
+              disabled={p.status === 'deploying'}
+              onDeployed={(deployment) => {
+                refreshProject();
+                if (deployment) {
+                  setTab('deployments');
+                  setBuildLogAutoScroll(true);
+                  setOpenDeployment(deployment);
+                }
+              }}
+            />
+          ) : null}
+          {filesEdited && p.deployment_method !== 'image' ? (
+            <Card className="border-primary/30 bg-primary/[0.04]">
+              <CardContent className="flex flex-col gap-3 p-4 pt-4 sm:flex-row sm:items-center sm:justify-between">
+                <div className="text-xs leading-relaxed">
+                  <p className="font-semibold text-foreground">You have edited project files in the volume</p>
+                  <p className="text-muted-foreground">Rebuild &amp; deploy from Files to make your code edits live in the running container.</p>
+                </div>
+                <Button size="sm" loading={deployFromFilesMutation.isPending} disabled={p.status === 'deploying'} onClick={() => deployFromFilesMutation.mutate()}>
+                  <Rocket /> Deploy edited files
+                </Button>
+              </CardContent>
+            </Card>
+          ) : null}
+          <FileManager
+            target={{ kind: 'project', id }}
+            title={`Project files — ${p.name}`}
+            subtitle="Project source files are synced here automatically after upload and deploy across all runtimes. Edit any file directly and click Deploy edited files to push changes live."
+            emptyTitle="No project files synced yet"
+            emptyDescription="Upload/drop a ZIP archive above or deploy this project once — all project files will appear here automatically for browsing and editing."
+            onSaved={() => {
+              if (p.deployment_method !== 'image') {
+                setFilesEdited(true);
+              }
+            }}
+            headerActions={
+              p.deployment_method !== 'image' ? (
+                <Button
+                  size="sm"
+                  loading={deployFromFilesMutation.isPending}
+                  disabled={p.status === 'deploying'}
+                  onClick={() => deployFromFilesMutation.mutate()}
+                >
+                  <Rocket /> Deploy edited files
+                </Button>
+              ) : undefined
+            }
+          />
+          <ProjectSftpCard project={p} onChanged={refreshProject} />
         </TabsContent>
 
         {/* Terminal */}
         <TabsContent value="terminal" className="space-y-3">
-          {p.status !== 'running' ? (
-            <EmptyState icon={SquareTerminal} title="Project is not running" description="Start or deploy the project to open an interactive shell inside its container. Terminals are isolated to this container and never touch the host." action={p.active_deployment_id ? <Button onClick={() => actionMutation.mutate('start')}><Play /> Start project</Button> : null} />
+          {!p.active_deployment?.container_name ? (
+            <EmptyState icon={SquareTerminal} title="No container yet" description="Deploy the project first. After the first deployment you can open a shell here even while the project is stopped." action={p.status === 'draft' || p.status === 'failed' ? <Button loading={actionMutation.isPending} onClick={() => actionMutation.mutate('deploy')}><Rocket /> Deploy now</Button> : null} />
           ) : (
             <>
-              <TerminalPane target={{ project_id: id }} mode="shell" title={`${p.name} · container shell`} hint="Every session is authorized with a single-use ticket, expires after inactivity and is written to the audit log. Changes inside the container filesystem disappear on redeploy unless stored in /data." />
-              <p className="text-xs text-muted-foreground">Container: <span className="font-mono">{p.active_deployment?.container_name}</span> · connected as the container&apos;s default user through the node agent.</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button variant={terminalMode === 'shell' ? 'default' : 'secondary'} size="sm" onClick={() => setTerminalMode('shell')}><SquareTerminal /> Shell</Button>
+                <Button variant={terminalMode === 'console' ? 'default' : 'secondary'} size="sm" onClick={() => setTerminalMode('console')}><Terminal /> Console</Button>
+                <span className="text-xs text-muted-foreground">{terminalMode === 'shell' ? 'Interactive shell inside the container (bash/sh). Works even while the project is stopped.' : 'Attach to the main process stdin/stdout as an interactive console.'}</span>
+              </div>
+              {terminalMode === 'console' && p.status !== 'running' ? (
+                <EmptyState icon={SquareTerminal} title="Start the project for the process console" description="The process console attaches to the main application process, so it is only available while the project is running. Switch to Shell to run commands or install packages while the project is stopped." action={<Button loading={actionMutation.isPending} onClick={() => actionMutation.mutate('start')}><Play /> Start project</Button>} />
+              ) : (
+                <>
+                  <TerminalPane
+                    key={`${terminalMode}-${p.status === 'running' ? 'running' : 'stopped'}`}
+                    target={{ project_id: id }}
+                    mode={terminalMode}
+                    title={terminalMode === 'console' ? `${p.name} - process console` : `${p.name} - container shell`}
+                    hint={terminalMode === 'console'
+                      ? 'Console input is sent to the container main process stdin. Apps that read commands or lines from stdin (bots, REPLs, CLIs) work here; plain web servers may not echo input. Sessions are single-use, time-limited and audited.'
+                      : p.status === 'running'
+                        ? 'Every session is authorized with a single-use ticket, expires after inactivity and is written to the audit log. Changes inside the container filesystem disappear on redeploy unless stored in /data.'
+                        : 'This project is stopped. Opening the shell temporarily starts its container so you can install packages or edit files, then stops it again when the last terminal disconnects. The project stays stopped in the panel; container filesystem changes persist until the next redeploy and /data is always persistent.'}
+                  />
+                  <p className="text-xs text-muted-foreground">Container: <span className="font-mono">{p.active_deployment?.container_name}</span> - connected through the node agent.{p.status !== 'running' && terminalMode === 'shell' ? ' The stopped project container is started on demand for this shell and stopped again on disconnect.' : ''}</p>
+                </>
+              )}
             </>
           )}
         </TabsContent>
 
         {/* Settings */}
         <TabsContent value="settings">
-          <ProjectSettings project={p} nodes={nodesQuery.data ?? []} onSaved={refreshProject} onDelete={() => { setDeleteVolume(false); setDeleteForce(false); setDeleteOpen(true); }} />
+          <ProjectSettings project={p} nodes={nodesQuery.data ?? []} addonCatalog={addonCatalog} addonsLoading={addonsQuery.isLoading} onSaved={refreshProject} onDelete={() => { setDeleteVolume(false); setDeleteForce(false); setDeleteOpen(true); }} />
         </TabsContent>
       </Tabs>
 
       {/* Deployment logs modal */}
-      <Dialog open={Boolean(openDeployment)} onOpenChange={(open) => !open && setOpenDeployment(null)}>
+      <Dialog open={Boolean(openDeployment)} onOpenChange={(open) => { if (!open) { setOpenDeployment(null); setShowFullBuildLog(false); } }}>
         <DialogContent size="xl" className="h-[86vh]">
           <DialogHeader>
             <DialogTitle className="flex flex-wrap items-center gap-2">Deployment #{openDeployment?.number} {deploymentDetailQuery.data ? <StatusBadge label={DEPLOYMENT_STATUS_LABELS[deploymentDetailQuery.data.status] || deploymentDetailQuery.data.status} tone={deploymentTone(deploymentDetailQuery.data.status)} pulse={ACTIVE_STATUSES.includes(deploymentDetailQuery.data.status)} /> : null}</DialogTitle>
@@ -493,15 +704,57 @@ export default function ProjectDetailPage() {
               <Progress value={deploymentDetailQuery.data.progress} />
             </div>
           ) : null}
-          <DialogBody className="min-h-0 flex-1 bg-[#07080d] p-0">
-            {deploymentDetailQuery.isLoading ? <div className="space-y-3 p-5">{[...Array(8)].map((_, i) => <Skeleton key={i} className="h-4 w-full bg-white/10" />)}</div> : deploymentDetailQuery.data ? (
-              <div className="p-5 font-mono text-[12.5px] leading-relaxed text-slate-300">
-                {deploymentDetailQuery.data.error_message ? <div className="mb-4 rounded-xl border border-red-400/25 bg-red-400/10 px-4 py-3 text-red-300"><span className="font-semibold">Error:</span> {deploymentDetailQuery.data.error_message}</div> : null}
-                <pre className="whitespace-pre-wrap break-words">{deploymentDetailQuery.data.build_logs || 'No logs recorded for this deployment.'}</pre>
-              </div>
-            ) : deploymentDetailQuery.error ? <div className="p-5 text-sm text-red-300">{getErrorMessage(deploymentDetailQuery.error)}</div> : null}
+          <DialogBody className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#07080d] p-0">
+            {deploymentDetailQuery.isLoading ? <div className="space-y-3 p-5">{[...Array(8)].map((_, i) => <Skeleton key={i} className="h-4 w-full bg-white/10" />)}</div> : deploymentDetailQuery.data ? (() => {
+              const fullLog = deploymentDetailQuery.data.build_logs || '';
+              const isLarge = fullLog.length > 60000;
+              const displayedLog = !showFullBuildLog && isLarge ? fullLog.slice(-60000) : fullLog;
+              return (
+                <AutoScrollLogBox
+                  watchValue={displayedLog}
+                  autoScroll={buildLogAutoScroll}
+                  onAutoScrollChange={setBuildLogAutoScroll}
+                  scrollClassName="p-5 font-mono text-[12.5px] leading-relaxed text-slate-300"
+                >
+                  {deploymentDetailQuery.data.error_message ? <div className="mb-4 rounded-xl border border-red-400/25 bg-red-400/10 px-4 py-3 text-red-300"><span className="font-semibold">Error:</span> {deploymentDetailQuery.data.error_message}</div> : null}
+                  {isLarge && !showFullBuildLog ? (
+                    <div className="mb-3 flex items-center justify-between rounded-lg border border-white/10 bg-white/[0.04] px-3 py-2 text-xs text-slate-400">
+                      <span>Showing latest 60 KB of {formatBytes(fullLog.length)} to keep the browser fast.</span>
+                      <Button size="xs" variant="secondary" onClick={() => setShowFullBuildLog(true)}>Show full log</Button>
+                    </div>
+                  ) : null}
+                  <pre className="whitespace-pre-wrap break-words">{displayedLog || 'No logs recorded for this deployment.'}</pre>
+                </AutoScrollLogBox>
+              );
+            })() : deploymentDetailQuery.error ? <div className="p-5 text-sm text-red-300">{getErrorMessage(deploymentDetailQuery.error)}</div> : null}
           </DialogBody>
           <DialogFooter>
+            <div className="mr-auto flex flex-wrap items-center gap-2">
+              <label className="flex h-8 cursor-pointer items-center gap-2 rounded-lg border border-border bg-surface/60 px-2.5 text-xs text-muted-foreground">
+                <input type="checkbox" checked={buildLogAutoScroll} onChange={(e) => setBuildLogAutoScroll(e.target.checked)} className="size-3.5 accent-[#7c5cff]" />
+                Auto-scroll
+              </label>
+              {deploymentDetailQuery.data?.build_logs ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    const blob = new Blob([deploymentDetailQuery.data?.build_logs || ''], { type: 'text/plain;charset=utf-8' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `${p.slug}-deploy-${openDeployment?.number || 'log'}.txt`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                >
+                  <Download /> Download log
+                </Button>
+              ) : null}
+            </div>
+            {deploymentDetailQuery.data && ACTIVE_STATUSES.includes(deploymentDetailQuery.data.status) ? (
+              <Button variant="destructive-outline" loading={cancelDeployMutation.isPending} onClick={() => cancelDeployMutation.mutate(deploymentDetailQuery.data!.id)}><XCircle /> Cancel build</Button>
+            ) : null}
             <Button variant="secondary" onClick={() => setOpenDeployment(null)}>Close</Button>
             {deploymentDetailQuery.data?.status === 'success' && openDeployment?.id !== p.active_deployment_id && deploymentDetailQuery.data.image_tag ? <Button onClick={() => { setRollbackTarget(deploymentDetailQuery.data!); setOpenDeployment(null); }}><History /> Roll back to this version</Button> : null}
           </DialogFooter>
@@ -531,6 +784,40 @@ export default function ProjectDetailPage() {
             </DialogBody>
             <DialogFooter><Button type="button" variant="ghost" onClick={() => setEnvDialog({ open: false })}>Cancel</Button><Button type="submit" loading={envSaveMutation.isPending} disabled={!envForm.key.trim()}>{envDialog.variable ? 'Save changes' : 'Add variable'}</Button></DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Bulk .env import dialog */}
+      <Dialog open={envImportOpen} onOpenChange={setEnvImportOpen}>
+        <DialogContent size="md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2"><Upload className="size-4 text-primary" /> Bulk import .env</DialogTitle>
+            <DialogDescription>Paste your <span className="font-mono">.env</span> file below. Comments and blank lines are ignored, and sensitive keys (<span className="font-mono">*_KEY, *_SECRET, *_PASSWORD, *_TOKEN</span>) can be auto-encrypted.</DialogDescription>
+          </DialogHeader>
+          <DialogBody className="space-y-4">
+            <Textarea
+              rows={10}
+              spellCheck={false}
+              className="font-mono text-xs leading-relaxed"
+              placeholder={"APP_ENV=production\nAPP_URL=https://app.example.com\nAPI_SECRET=super-secret-token"}
+              value={envImportText}
+              onChange={(e) => setEnvImportText(e.target.value)}
+            />
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              <label className="flex items-center justify-between gap-2 rounded-xl border border-border bg-surface/50 p-3 text-xs">
+                <span><span className="block font-medium text-foreground">Overwrite existing</span><span className="text-muted-foreground">Update matching keys</span></span>
+                <Switch checked={envImportOverwrite} onCheckedChange={setEnvImportOverwrite} />
+              </label>
+              <label className="flex items-center justify-between gap-2 rounded-xl border border-border bg-surface/50 p-3 text-xs">
+                <span><span className="block font-medium text-foreground">Auto-encrypt secrets</span><span className="text-muted-foreground">Mask keys/tokens/passwords</span></span>
+                <Switch checked={envImportAutoSecret} onCheckedChange={setEnvImportAutoSecret} />
+              </label>
+            </div>
+          </DialogBody>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setEnvImportOpen(false)}>Cancel</Button>
+            <Button loading={envImportMutation.isPending} disabled={!envImportText.trim()} onClick={() => envImportMutation.mutate()}><Upload /> Import variables</Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 
@@ -566,44 +853,267 @@ function ServerIcon() {
   return <Cpu className="size-3.5" />;
 }
 
-function ProjectSettings({ project, nodes, onSaved, onDelete }: { project: Project; nodes: import('@cloud-panel/types').Node[]; onSaved: () => void; onDelete: () => void }) {
-  const build = project.build_config || {};
-  const [form, setForm] = React.useState({
-    name: project.name, description: project.description || '', port: String(project.port), health_path: project.health_path || '',
-    health_check_grace_seconds: String(project.health_check_grace_seconds ?? 60), cpu_limit: String(project.cpu_limit), memory_limit_mb: String(project.memory_limit_mb),
-    storage_limit_mb: String(project.storage_limit_mb), start_command: project.start_command || '', working_directory: project.working_directory || '',
-    node_id: project.node_id || '', backup_schedule: project.backup_schedule || '', backup_retention_days: String(project.backup_retention_days ?? 14),
-    auto_deploy: Boolean(project.auto_deploy), repo_url: project.repo_url || '', repo_branch: project.repo_branch || 'main', image: project.image || '',
-    source_token: '', build_command: String(build.build_command || ''), output_directory: String(build.output_directory || ''), package_manager: String(build.package_manager || 'auto'),
-    dockerfile_path: String(build.dockerfile_path || 'Dockerfile'), compose_file: String(build.compose_file || 'docker-compose.yml'), service_name: String(build.service_name || ''),
-    registry_server: String(build.registry_server || 'https://index.docker.io/v1/'), registry_username: String(build.registry_username || ''), registry_password: '',
-    no_cache: Boolean(build.no_cache), spa_fallback: Boolean(build.spa_fallback), migrations: Boolean(build.migrations), queue_worker: Boolean(build.queue_worker), scheduler: Boolean(build.scheduler),
+function DropDeployCard({
+  project,
+  disabled,
+  onDeployed,
+}: {
+  project: Project;
+  disabled?: boolean;
+  onDeployed: (deployment: Deployment | null) => void;
+}) {
+  const [dragging, setDragging] = React.useState(false);
+  const [autoDeploy, setAutoDeploy] = React.useState(true);
+  const [uploading, setUploading] = React.useState(false);
+  const [lastDetected, setLastDetected] = React.useState<import('@cloud-panel/types').DetectedRuntimeMeta | null>(null);
+  const inputRef = React.useRef<HTMLInputElement | null>(null);
+
+  const handleFile = async (file: File | null) => {
+    if (!file || disabled || uploading) return;
+    if (!file.name.toLowerCase().endsWith('.zip')) {
+      toast.error('Please drop a .zip archive to deploy');
+      return;
+    }
+    setUploading(true);
+    try {
+      const res = await projectsApi.uploadSource(project.id, file, { deploy: autoDeploy });
+      if (res.data.detected) setLastDetected(res.data.detected);
+      toast.success(
+        autoDeploy ? 'Archive uploaded & deployment started' : 'Source archive uploaded',
+        {
+          description: res.data.detected
+            ? `Auto-detected ${res.data.detected.framework || res.data.detected.runtime}${res.data.detected.start_command ? ` · ${res.data.detected.start_command}` : ''}`
+            : res.message,
+        },
+      );
+      onDeployed(res.data.deployment ?? null);
+    } catch (error) {
+      toast.error(error instanceof ApiError ? Object.values(error.errors)[0]?.[0] || error.message : getErrorMessage(error));
+    } finally {
+      setUploading(false);
+      if (inputRef.current) inputRef.current.value = '';
+    }
+  };
+
+  return (
+    <Card className={cn('overflow-hidden transition-colors', dragging && 'border-primary bg-primary/[0.04]')}>
+      <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0 pb-3">
+        <div>
+          <CardTitle className="flex items-center gap-2"><UploadCloud className="size-4 text-primary" /> Drop file to deploy</CardTitle>
+          <CardDescription>Drag &amp; drop a <span className="font-mono">.zip</span> archive of your Laravel, Next.js, React, Vue.js, Node, Python, or Go project to upload, auto-detect commands, and deploy immediately.</CardDescription>
+        </div>
+        <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-border bg-surface/60 px-3 py-1.5 text-xs">
+          <Switch checked={autoDeploy} onCheckedChange={setAutoDeploy} />
+          <span className="font-medium">Auto-deploy on drop</span>
+        </label>
+      </CardHeader>
+      <CardContent className="pt-0">
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => !disabled && !uploading && inputRef.current?.click()}
+          onKeyDown={(e) => { if ((e.key === 'Enter' || e.key === ' ') && !disabled && !uploading) inputRef.current?.click(); }}
+          onDragEnter={(e) => { e.preventDefault(); if (!disabled && !uploading) setDragging(true); }}
+          onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; if (!disabled && !uploading) setDragging(true); }}
+          onDragLeave={(e) => { e.preventDefault(); setDragging(false); }}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragging(false);
+            const dropped = e.dataTransfer.files?.[0] || null;
+            if (dropped) void handleFile(dropped);
+          }}
+          className={cn(
+            'flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-7 text-center transition-all',
+            disabled || uploading ? 'cursor-not-allowed opacity-60' : '',
+            dragging ? 'border-primary bg-primary/[0.08] ring-4 ring-primary/15' : 'border-border-strong bg-surface/40 hover:border-primary/40 hover:bg-primary/[0.02]',
+          )}
+        >
+          <input
+            ref={inputRef}
+            type="file"
+            accept=".zip,application/zip"
+            className="hidden"
+            disabled={disabled || uploading}
+            onChange={(e) => void handleFile(e.target.files?.[0] || null)}
+          />
+          {uploading ? <RefreshCw className="size-7 animate-spin text-primary" /> : dragging ? <FileArchive className="size-7 text-primary" /> : <UploadCloud className="size-7 text-muted-foreground" />}
+          <p className="mt-2.5 text-[13.5px] font-medium">
+            {uploading ? 'Uploading archive & queueing deployment…' : disabled ? 'Deployment already in progress…' : dragging ? 'Release to upload & deploy' : 'Drop a .zip archive here, or click to browse'}
+          </p>
+          <p className="mt-1 text-xs text-muted-foreground">Up to 512 MB · automatically unwraps single root folder &amp; detects startup command</p>
+        </div>
+        {lastDetected ? (
+          <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-success/25 bg-success/[0.05] px-3.5 py-2.5 text-xs">
+            <Badge variant="success">Detected: {lastDetected.framework || lastDetected.runtime}</Badge>
+            {lastDetected.build_command ? <span className="text-muted-foreground">Build: <code className="font-mono text-foreground">{lastDetected.build_command}</code></span> : null}
+            {lastDetected.start_command ? <span className="text-muted-foreground">Start: <code className="font-mono text-foreground">{lastDetected.start_command}</code></span> : null}
+          </div>
+        ) : null}
+      </CardContent>
+    </Card>
+  );
+}
+
+type SftpCredentials = { host: string | null; port: number | null; username: string | null; password: string | null; path: string; url?: string };
+
+function ProjectSftpCard({ project, onChanged }: { project: Project; onChanged: () => void }) {
+  const [credentials, setCredentials] = React.useState<SftpCredentials | null>(null);
+  const [port, setPort] = React.useState('');
+
+  const enableMutation = useMutation({
+    mutationFn: () => projectsApi.enableSftp(project.id, port.trim() ? { sftp_port: Number(port.trim()) } : {}),
+    onSuccess: (response) => {
+      toast.success('SFTP drop folder enabled', { description: response.message });
+      setPort('');
+      onChanged();
+    },
+    onError: (error) => toast.error(error instanceof ApiError ? Object.values(error.errors)[0]?.[0] || error.message : getErrorMessage(error)),
   });
+  const revealMutation = useMutation({
+    mutationFn: () => projectsApi.revealSftp(project.id),
+    onSuccess: (data) => setCredentials(data),
+    onError: (error) => toast.error(error instanceof ApiError ? Object.values(error.errors)[0]?.[0] || error.message : getErrorMessage(error)),
+  });
+  const rotateMutation = useMutation({
+    mutationFn: () => projectsApi.rotateSftp(project.id),
+    onSuccess: (response) => { toast.success('SFTP password rotated', { description: response.message }); setCredentials(null); onChanged(); },
+    onError: (error) => toast.error(error instanceof ApiError ? Object.values(error.errors)[0]?.[0] || error.message : getErrorMessage(error)),
+  });
+  const disableMutation = useMutation({
+    mutationFn: () => projectsApi.disableSftp(project.id),
+    onSuccess: (response) => { toast.success('SFTP disabled', { description: response.message }); setCredentials(null); onChanged(); },
+    onError: (error) => toast.error(error instanceof ApiError ? Object.values(error.errors)[0]?.[0] || error.message : getErrorMessage(error)),
+  });
+
+  const enabled = Boolean(project.sftp_enabled ?? (project.sftp_username && project.sftp_port));
+  const busy = enableMutation.isPending || revealMutation.isPending || rotateMutation.isPending || disableMutation.isPending;
+
+  return (
+    <Card>
+      <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0">
+        <div>
+          <CardTitle className="flex items-center gap-2"><HardDrive className="size-4 text-primary" /> SFTP drop folder</CardTitle>
+          <CardDescription>Upload files remotely over SFTP. Everything dropped there lands in the project&apos;s persistent volume and appears in Files instantly.</CardDescription>
+        </div>
+        {enabled ? <Badge variant="success">Enabled</Badge> : <Badge variant="neutral">Disabled</Badge>}
+      </CardHeader>
+      <CardContent className="space-y-3 pt-1">
+        {enabled ? (
+          <>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="rounded-xl border border-border bg-surface-2/40 px-3 py-2.5">
+                <p className="text-[11px] uppercase tracking-wide text-muted-foreground">Username</p>
+                <p className="mt-0.5 break-all font-mono text-xs">{project.sftp_username || '—'}</p>
+              </div>
+              <div className="rounded-xl border border-border bg-surface-2/40 px-3 py-2.5">
+                <p className="text-[11px] uppercase tracking-wide text-muted-foreground">Port</p>
+                <p className="mt-0.5 font-mono text-xs">{project.sftp_port || '—'}</p>
+              </div>
+              <div className="rounded-xl border border-border bg-surface-2/40 px-3 py-2.5">
+                <p className="text-[11px] uppercase tracking-wide text-muted-foreground">Remote path</p>
+                <p className="mt-0.5 font-mono text-xs">/</p>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="secondary" loading={revealMutation.isPending} onClick={() => revealMutation.mutate()}><KeyRound /> {credentials ? 'Refresh credentials' : 'Reveal credentials'}</Button>
+              <Button size="sm" variant="secondary" loading={rotateMutation.isPending} disabled={busy} onClick={() => rotateMutation.mutate()}><RefreshCw /> Rotate password</Button>
+              <Button size="sm" variant="ghost" className="text-danger hover:text-danger" loading={disableMutation.isPending} disabled={busy} onClick={() => disableMutation.mutate()}><Trash2 /> Disable SFTP</Button>
+            </div>
+            {credentials ? (
+              <div className="space-y-2 rounded-xl border border-primary/25 bg-primary/[0.04] p-3.5 text-[12.5px]">
+                {([
+                  ['Host', credentials.host || '—'],
+                  ['Port', credentials.port ? String(credentials.port) : '—'],
+                  ['Username', credentials.username || '—'],
+                  ['Password', credentials.password || '—'],
+                  ['Path', credentials.path || '/'],
+                ] as const).map(([label, value]) => (
+                  <div key={label} className="flex items-center justify-between gap-3">
+                    <span className="w-20 shrink-0 text-muted-foreground">{label}</span>
+                    <code className="min-w-0 flex-1 truncate font-mono text-xs">{value}</code>
+                    <CopyButton value={value} />
+                  </div>
+                ))}
+                {credentials.url ? (
+                  <div className="flex items-center justify-between gap-3 border-t border-border/70 pt-2">
+                    <span className="w-20 shrink-0 text-muted-foreground">URL</span>
+                    <code className="min-w-0 flex-1 truncate font-mono text-xs">{credentials.url}</code>
+                    <CopyButton value={credentials.url} />
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </>
+        ) : (
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+            <Field label="SFTP port (optional)" htmlFor="project-sftp-port" className="w-full sm:w-[190px]" hint="Leave blank to allocate a free port automatically.">
+              <Input id="project-sftp-port" type="number" min={1024} max={65535} value={port} onChange={(e) => setPort(e.target.value)} placeholder="Auto" />
+            </Field>
+            <Button loading={enableMutation.isPending} onClick={() => enableMutation.mutate()}><HardDrive /> Enable SFTP</Button>
+            <p className="text-xs leading-relaxed text-muted-foreground sm:flex-1">Creates a small SFTP sidecar attached to this project&apos;s volume. New files show up in the file manager below — no redeploy needed.</p>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function ProjectSettings({ project, nodes, addonCatalog, addonsLoading, onSaved, onDelete }: { project: Project; nodes: import('@cloud-panel/types').Node[]; addonCatalog: Addon[]; addonsLoading: boolean; onSaved: () => void; onDelete: () => void }) {
+  const build = project.build_config || {};
+  const templatesQuery = useQuery({ queryKey: ['runtime-templates'], queryFn: templatesApi.runtime, staleTime: 5 * 60 * 1000 });
+  const buildInitialForm = React.useCallback(() => {
+    const cfg = project.build_config || {};
+    return {
+      name: project.name, description: project.description || '', port: String(project.port), host_port: project.host_port ? String(project.host_port) : '', health_path: project.health_path || '',
+      health_check_grace_seconds: String(project.health_check_grace_seconds ?? 60), cpu_limit: String(project.cpu_limit), memory_limit_mb: String(project.memory_limit_mb),
+      storage_limit_mb: String(project.storage_limit_mb), start_command: project.start_command || '', working_directory: project.working_directory || '',
+      node_id: project.node_id || '', backup_schedule: project.backup_schedule || '', backup_retention_days: String(project.backup_retention_days ?? 14),
+      auto_deploy: Boolean(project.auto_deploy), repo_url: project.repo_url || '', repo_branch: project.repo_branch || 'main', image: project.image || '',
+      source_token: '', build_command: String(cfg.build_command || ''), output_directory: String(cfg.output_directory || ''), package_manager: String(cfg.package_manager || 'auto'),
+      dockerfile_path: String(cfg.dockerfile_path || 'Dockerfile'), compose_file: String(cfg.compose_file || 'docker-compose.yml'), service_name: String(cfg.service_name || ''),
+      registry_server: String(cfg.registry_server || 'https://index.docker.io/v1/'), registry_username: String(cfg.registry_username || ''), registry_password: '',
+      no_cache: Boolean(cfg.no_cache), spa_fallback: Boolean(cfg.spa_fallback), migrations: Boolean(cfg.migrations), queue_worker: Boolean(cfg.queue_worker), scheduler: Boolean(cfg.scheduler),
+      build_assets: cfg.build_assets !== false, storage_link: Boolean(cfg.storage_link), optimize_cache: Boolean(cfg.optimize_cache), auto_app_key: cfg.auto_app_key !== false,
+      pre_deploy_command: String(cfg.pre_deploy_command || ''), post_deploy_command: String(cfg.post_deploy_command || ''),
+      addons: [...(project.addons ?? [])] as string[],
+    };
+  }, [project]);
+  const [form, setForm] = React.useState(buildInitialForm);
   const [saving, setSaving] = React.useState(false);
+  const addonsSupported = addonsSupportedFor(project.runtime, project.deployment_method, undefined, templatesQuery.data ?? []);
+  const hasBrowserAddon = form.addons.some((addonId) => addonId === 'chromium' || addonId === 'firefox');
 
   const save = async () => {
     setSaving(true);
     try {
+      const addonsChanged = [...form.addons].sort().join(',') !== [...(project.addons ?? [])].sort().join(',');
       const buildConfig: Record<string, unknown> = {
         ...build,
         build_command: form.build_command || null, output_directory: form.output_directory || null, package_manager: form.package_manager,
         dockerfile_path: form.dockerfile_path, compose_file: form.compose_file, service_name: form.service_name,
         registry_server: form.registry_server, registry_username: form.registry_username,
         no_cache: form.no_cache, spa_fallback: form.spa_fallback, migrations: form.migrations, queue_worker: form.queue_worker, scheduler: form.scheduler,
+        build_assets: form.build_assets, storage_link: form.storage_link, optimize_cache: form.optimize_cache, auto_app_key: form.auto_app_key,
+        pre_deploy_command: form.pre_deploy_command.trim() || null, post_deploy_command: form.post_deploy_command.trim() || null,
       };
       if (form.registry_password) buildConfig.registry_password = form.registry_password;
       const payload: Record<string, unknown> = {
-        name: form.name, description: form.description || null, port: Number(form.port), health_path: form.health_path, health_check_grace_seconds: Number(form.health_check_grace_seconds),
+        name: form.name, description: form.description || null, port: Number(form.port), host_port: form.host_port.trim() ? Number(form.host_port) : null, health_path: form.health_path, health_check_grace_seconds: Number(form.health_check_grace_seconds),
         cpu_limit: Number(form.cpu_limit), memory_limit_mb: Number(form.memory_limit_mb), storage_limit_mb: Number(form.storage_limit_mb),
         start_command: form.start_command || null, working_directory: form.working_directory || null, node_id: form.node_id || null,
         backup_schedule: form.backup_schedule || null, backup_retention_days: Number(form.backup_retention_days), auto_deploy: form.auto_deploy,
         build_config: buildConfig,
+        addons: form.addons,
       };
       if (['github', 'gitlab', 'git', 'dockerfile', 'docker_compose'].includes(project.deployment_method)) { payload.repo_url = form.repo_url || null; payload.repo_branch = form.repo_branch || 'main'; }
       if (form.source_token) payload.source_token = form.source_token;
       if (project.deployment_method === 'image') payload.image = form.image || null;
       await projectsApi.update(project.id, payload);
-      toast.success('Project settings saved', { description: 'Redeploy the project to apply changes to the running container.' });
+      toast.success('Project settings saved', {
+        description: addonsChanged
+          ? 'Redeploy or rebuild the project to bake the add-on changes into a new image.'
+          : 'Redeploy the project to apply changes to the running container.',
+      });
       setForm((f) => ({ ...f, source_token: '', registry_password: '' }));
       onSaved();
     } catch (error) {
@@ -626,9 +1136,36 @@ function ProjectSettings({ project, nodes, onSaved, onDelete }: { project: Proje
             <Field label="Project name" htmlFor="set-name" className="sm:col-span-2 lg:col-span-1"><Input id="set-name" value={form.name} onChange={(e) => set('name', e.target.value)} /></Field>
             <Field label="Description" htmlFor="set-desc" className="sm:col-span-2"><Input id="set-desc" value={form.description} onChange={(e) => set('description', e.target.value)} /></Field>
             <Field label="Container port" htmlFor="set-port"><Input id="set-port" type="number" value={form.port} onChange={(e) => set('port', e.target.value)} /></Field>
-            <Field label="Health check path" htmlFor="set-health"><Input id="set-health" value={form.health_path} onChange={(e) => set('health_path', e.target.value)} placeholder="/" /></Field>
+            <Field label="Public HTTP port" htmlFor="set-host-port" hint="Direct URL http://<vps-ip>:<port>. Leave empty to auto-assign a new random port. Redeploy to apply."><Input id="set-host-port" type="number" min={1024} max={65535} placeholder="Auto (random)" value={form.host_port} onChange={(e) => set('host_port', e.target.value)} /></Field>
+            <Field label="Health check path" htmlFor="set-health" hint="Leave empty for bots/workers with no HTTP server."><Input id="set-health" value={form.health_path} onChange={(e) => set('health_path', e.target.value)} placeholder="/" /></Field>
             <Field label="Health grace (seconds)" htmlFor="set-grace"><Input id="set-grace" type="number" value={form.health_check_grace_seconds} onChange={(e) => set('health_check_grace_seconds', e.target.value)} /></Field>
-            <Field label="Start command" htmlFor="set-start" className="sm:col-span-2" hint="Single line, executed inside the container. Use {{PORT}} for the app port."><Input id="set-start" className="font-mono text-[12.5px]" value={form.start_command} onChange={(e) => set('start_command', e.target.value)} /></Field>
+            <Field label="Start command" htmlFor="set-start" className="sm:col-span-2" hint="Leave empty to auto-detect on every deploy, or click Auto-detect to inspect source now. Use {{PORT}} for the app port.">
+              <div className="flex gap-2">
+                <Input id="set-start" className="flex-1 font-mono text-[12.5px]" placeholder={project.detected_meta?.effective_start_command || 'Auto-detected on deploy'} value={form.start_command} onChange={(e) => set('start_command', e.target.value)} />
+                {project.deployment_method !== 'image' ? (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={async () => {
+                      try {
+                        const res = await projectsApi.detectProject(project.id, false);
+                        const d = res.data;
+                        set('start_command', d.start_command || '');
+                        if (d.build_command) set('build_command', d.build_command);
+                        if (d.output_directory) set('output_directory', d.output_directory);
+                        if (d.package_manager) set('package_manager', d.package_manager);
+                        toast.success(`Detected: ${d.framework || d.runtime}`, { description: d.effective_start_command || 'Runtime default CMD' });
+                      } catch (error) {
+                        toast.error(error instanceof ApiError ? Object.values(error.errors)[0]?.[0] || error.message : getErrorMessage(error));
+                      }
+                    }}
+                  >
+                    <Sparkles className="size-3.5" /> Auto-detect
+                  </Button>
+                ) : null}
+              </div>
+            </Field>
             <Field label="Working directory" htmlFor="set-wd" hint="Absolute path inside the container."><Input id="set-wd" className="font-mono text-[12.5px]" value={form.working_directory} onChange={(e) => set('working_directory', e.target.value)} placeholder="/app" /></Field>
             <Field label="Node" htmlFor="set-node" hint={project.status === 'running' ? 'Stop the project before moving it to another node.' : 'Only healthy nodes can be selected.'}>
               <NativeSelect id="set-node" value={form.node_id} onChange={(e) => set('node_id', e.target.value)} disabled={project.status === 'running' || project.status === 'deploying'}>
@@ -679,7 +1216,7 @@ function ProjectSettings({ project, nodes, onSaved, onDelete }: { project: Proje
             {!['image', 'docker_compose'].includes(project.deployment_method) || project.runtime === 'dockerfile' ? (
               <Field label="Build command override" htmlFor="set-build" className="sm:col-span-2" hint="Leave empty to use the runtime template default."><Input id="set-build" className="font-mono text-[12.5px]" value={form.build_command} onChange={(e) => set('build_command', e.target.value)} disabled={!canEditSource} placeholder="e.g. npm run build" /></Field>
             ) : null}
-            {['node', 'next', 'react'].includes(project.runtime) ? (
+            {['node', 'next', 'react', 'vue'].includes(project.runtime) ? (
               <>
                 <Field label="Package manager" htmlFor="set-pm"><NativeSelect id="set-pm" value={form.package_manager} onChange={(e) => set('package_manager', e.target.value)} disabled={!canEditSource}><option value="auto">Auto-detect from lockfile</option><option value="npm">npm</option><option value="pnpm">pnpm</option><option value="yarn">yarn</option></NativeSelect></Field>
                 <Field label="Build output directory" htmlFor="set-out"><Input id="set-out" value={form.output_directory} onChange={(e) => set('output_directory', e.target.value)} disabled={!canEditSource} placeholder="dist" /></Field>
@@ -687,11 +1224,24 @@ function ProjectSettings({ project, nodes, onSaved, onDelete }: { project: Proje
             ) : null}
             {['laravel', 'php'].includes(project.runtime) ? (
               <div className="grid gap-2.5 sm:col-span-2 sm:grid-cols-3">
-                {([['migrations', 'Run migrations'], ['queue_worker', 'Queue worker'], ['scheduler', 'Scheduler']] as const).map(([key, label]) => (
+                {([
+                  ['build_assets', 'Build Vite assets'],
+                  ['migrations', 'Run migrations'],
+                  ['storage_link', 'Storage link'],
+                  ['optimize_cache', 'Optimize cache'],
+                  ['queue_worker', 'Queue worker'],
+                  ['scheduler', 'Scheduler'],
+                ] as const).map(([key, label]) => (
                   <label key={key} className="flex items-center justify-between gap-2 rounded-xl border border-border bg-surface/50 p-3 text-[13px]"><span className="font-medium">{label}</span><Switch checked={form[key]} onCheckedChange={(v) => set(key, v)} /></label>
                 ))}
               </div>
             ) : null}
+            <Field label="Pre-deploy hook command" htmlFor="set-pre-hook" hint="Runs inside the new container before going live (e.g. npx prisma migrate deploy). Failing aborts deploy.">
+              <Input id="set-pre-hook" className="font-mono text-[12.5px]" placeholder="e.g. npx prisma migrate deploy" value={form.pre_deploy_command} onChange={(e) => set('pre_deploy_command', e.target.value)} />
+            </Field>
+            <Field label="Post-deploy hook command" htmlFor="set-post-hook" hint="Runs inside the container right after deployment goes live (e.g. php artisan optimize).">
+              <Input id="set-post-hook" className="font-mono text-[12.5px]" placeholder="e.g. php artisan optimize" value={form.post_deploy_command} onChange={(e) => set('post_deploy_command', e.target.value)} />
+            </Field>
             <div className="flex flex-wrap gap-2.5 sm:col-span-2">
               {(['no_cache', 'spa_fallback'] as const).map((key) => (
                 <label key={key} className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-border bg-surface/50 px-3.5 py-2.5 text-[13px]"><Checkbox checked={form[key]} onCheckedChange={(v) => set(key, Boolean(v))} /><span>{key === 'no_cache' ? 'Build without cache' : 'SPA fallback routing'}</span></label>
@@ -700,8 +1250,41 @@ function ProjectSettings({ project, nodes, onSaved, onDelete }: { project: Proje
           </CardContent>
         </Card>
 
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2"><Puzzle className="size-4 text-primary" /> Add-ons &amp; system packages</CardTitle>
+            <CardDescription>Extra tools baked into the generated image on the next deploy or rebuild. Ideal for media bots, downloaders and headless browser automation.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {addonsSupported ? (
+              <>
+                <AddonPicker
+                  addons={addonCatalog}
+                  selected={form.addons}
+                  onChange={(next) => set('addons', next)}
+                  loading={addonsLoading}
+                />
+                <div className="rounded-xl border border-border bg-surface/50 px-3.5 py-3 text-[12px] leading-relaxed text-muted-foreground">
+                  Add-on changes are saved immediately but only take effect after the next <span className="font-medium text-foreground">Redeploy</span> or <span className="font-medium text-foreground">Rebuild</span>. Puppeteer reads <code className="font-mono">PUPPETEER_EXECUTABLE_PATH</code> automatically; pass <code className="font-mono">CHROME_BIN</code> or <code className="font-mono">FIREFOX_BIN</code> as <code className="font-mono">executablePath</code> for other libraries. <code className="font-mono">MOZ_HEADLESS=1</code> is set with Firefox.
+                </div>
+                {hasBrowserAddon && Number(form.memory_limit_mb) < 1024 ? (
+                  <div className="rounded-xl border border-warning/25 bg-warning/[0.05] px-3.5 py-3 text-[12px] leading-relaxed text-warning">
+                    Headless browsers usually need at least 1 GB RAM. The current memory limit is {form.memory_limit_mb} MB — raise it under Resources above.
+                  </div>
+                ) : null}
+              </>
+            ) : (
+              <div className="rounded-xl border border-dashed border-border px-4 py-4 text-[12.5px] leading-relaxed text-muted-foreground">
+                {['image', 'dockerfile', 'docker_compose'].includes(project.deployment_method)
+                  ? 'This project brings its own Dockerfile, Compose file or prebuilt image, so add-ons cannot be injected. Install packages directly in your image definition.'
+                  : 'Add-ons are only available for bot and server runtimes (Node.js, Next.js, Python, Django, FastAPI, Flask, Laravel, PHP, Go). Static, React and Vue sites are served as prebuilt files.'}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
         <div className="flex justify-end gap-2">
-          <Button type="button" variant="ghost" onClick={() => onSaved()}>Reset</Button>
+          <Button type="button" variant="ghost" onClick={() => { setForm(buildInitialForm()); onSaved(); }}>Reset</Button>
           <Button type="submit" loading={saving}>Save settings</Button>
         </div>
       </form>

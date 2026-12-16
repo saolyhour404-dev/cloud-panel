@@ -14,25 +14,35 @@ class SourceManager
 {
     /**
      * Materialise the project's source into a fresh workspace directory.
+     * When $archiveOverride is provided (e.g. deploying edited files from the
+     * Files tab), it is extracted instead of cloning Git or reading the default ZIP.
      *
      * @return array{workspace: string, commit_sha: string|null, commit_message: string|null, source: string}
      */
-    public function prepare(Project $project): array
+    public function prepare(Project $project, ?string $archiveOverride = null): array
     {
         $base = rtrim((string) config('panel.build_workspace_root'), '/\\');
         $workspace = $base.DIRECTORY_SEPARATOR.$project->id.DIRECTORY_SEPARATOR.bin2hex(random_bytes(8));
         File::ensureDirectoryExists($workspace, 0775, true);
 
         $method = $project->deployment_method;
-        $log = [];
 
         try {
+            if ($archiveOverride !== null) {
+                if (! is_file($archiveOverride)) {
+                    throw new OperationException('The edited files archive is missing. Try deploying from Files again.');
+                }
+                $this->extractArchive($archiveOverride, $workspace);
+
+                return ['workspace' => $workspace, 'commit_sha' => null, 'commit_message' => 'Edited files from Files tab', 'source' => 'files'];
+            }
+
             if (in_array($method, ['zip', 'local'], true)) {
                 $archive = $project->source_archive_path;
                 if (! $archive || ! is_file($archive)) {
                     throw new OperationException('No source archive has been uploaded for this project. Upload a ZIP or deploy with cloudctl first.');
                 }
-                $this->extractZip($archive, $workspace);
+                $this->extractArchive($archive, $workspace);
 
                 return ['workspace' => $workspace, 'commit_sha' => null, 'commit_message' => 'Uploaded archive', 'source' => 'archive'];
             }
@@ -58,6 +68,7 @@ class SourceManager
             $this->cloneRepository($project, $url, $workspace);
             [$sha, $message] = $this->gitMeta($workspace);
             File::deleteDirectory($workspace.'/.git');
+            $this->stripSymlinks($workspace);
 
             return ['workspace' => $workspace, 'commit_sha' => $sha, 'commit_message' => $message, 'source' => 'git'];
         } catch (\Throwable $e) {
@@ -78,6 +89,7 @@ class SourceManager
         $env = [
             'GIT_TERMINAL_PROMPT' => '0',
             'GIT_CONFIG_NOSYSTEM' => '1',
+            'GIT_ALLOW_PROTOCOL' => 'https:http',
         ];
         $token = $project->source_token;
         if (is_string($token) && $token !== '') {
@@ -93,7 +105,7 @@ class SourceManager
             };
         }
 
-        $args = ['git', 'clone', '--depth', '1', '--no-tags', '--single-branch'];
+        $args = ['git', '-c', 'core.symlinks=false', '-c', 'http.followRedirects=false', 'clone', '--depth', '1', '--no-tags', '--single-branch'];
         if ($branch !== '') {
             $args[] = '--branch';
             $args[] = $branch;
@@ -129,6 +141,114 @@ class SourceManager
         ];
     }
 
+    public function extractArchive(string $archivePath, string $destination): void
+    {
+        $lower = strtolower($archivePath);
+        if (str_ends_with($lower, '.tar.gz') || str_ends_with($lower, '.tgz')) {
+            $this->extractTarGz($archivePath, $destination);
+
+            return;
+        }
+        $this->extractZip($archivePath, $destination);
+    }
+
+    /**
+     * Verify a gzipped tar archive is readable, safe against path traversal and
+     * symlinks/hardlinks/device nodes, and contains at least one non-internal entry.
+     */
+    public function assertTarGzHasFiles(string $archivePath): void
+    {
+        $verbose = new Process(['tar', '-tvzf', $archivePath], null, null, null, 120);
+        $verbose->run();
+        if (! $verbose->isSuccessful()) {
+            throw new OperationException('The files archive is not a readable tar.gz archive.');
+        }
+
+        $verboseLines = array_values(array_filter(
+            preg_split('/\r\n|\r|\n/', $verbose->getOutput()) ?: [],
+            static fn (string $line): bool => trim($line) !== '',
+        ));
+        if (count($verboseLines) > 50000) {
+            throw new OperationException('The files archive contains too many entries.');
+        }
+        foreach ($verboseLines as $line) {
+            $typeChar = $line[0] ?? '';
+            if (in_array($typeChar, ['l', 'h', 'c', 'b', 'p'], true)) {
+                throw new OperationException('Symbolic links and special file entries are not allowed in archives.');
+            }
+        }
+
+        $list = new Process(['tar', '-tzf', $archivePath], null, null, null, 120);
+        $list->run();
+        if (! $list->isSuccessful()) {
+            throw new OperationException('The files archive is not a readable tar.gz archive.');
+        }
+
+        $entries = array_values(array_filter(
+            preg_split('/\r\n|\r|\n/', $list->getOutput()) ?: [],
+            static fn (string $line): bool => trim($line) !== '',
+        ));
+        if (count($entries) > 50000) {
+            throw new OperationException('The files archive contains too many entries.');
+        }
+
+        $hasNonRoot = false;
+        foreach ($entries as $entry) {
+            $normalized = str_replace('\\', '/', trim($entry));
+            $cleaned = preg_replace('#^\./+#', '', $normalized) ?? $normalized;
+            if ($cleaned === '' || $cleaned === '.') {
+                continue;
+            }
+            if (str_starts_with($cleaned, '/') || preg_match('#^[a-zA-Z]:/#', $cleaned) || preg_match('#(^|/)\.\.(/|$)#', $cleaned) || str_contains($cleaned, "\0")) {
+                throw new OperationException('The files archive contains an unsafe path.');
+            }
+            if (! str_starts_with($cleaned, '.cloud-panel-tmp')) {
+                $hasNonRoot = true;
+            }
+        }
+        if (! $hasNonRoot) {
+            throw new OperationException('The Files volume is empty. Upload or deploy project files first.');
+        }
+    }
+
+    /**
+     * Safely inspect and extract a gzipped tar archive (such as a volume export
+     * created when deploying edited files from the Files tab).
+     */
+    public function extractTarGz(string $archivePath, string $destination): void
+    {
+        $this->assertTarGzHasFiles($archivePath);
+
+        File::ensureDirectoryExists($destination, 0775, true);
+        $extract = new Process(['tar', '-xzf', $archivePath, '-C', $destination, '--no-same-owner'], null, null, null, 300);
+        $extract->run();
+        if (! $extract->isSuccessful()) {
+            throw new OperationException('Unable to extract project files archive: '.trim($extract->getErrorOutput()));
+        }
+
+        // Remove any internal helper folders and defense-in-depth strip any symlinks.
+        $this->stripSymlinks($destination);
+        File::deleteDirectory($destination.'/.cloud-panel-tmp');
+        File::deleteDirectory($destination.'/.cloud-panel');
+    }
+
+    /** Recursively remove any symbolic links inside a prepared workspace. */
+    protected function stripSymlinks(string $root): void
+    {
+        if (! is_dir($root)) {
+            return;
+        }
+        $iterator = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::CHILD_FIRST,
+        );
+        foreach ($iterator as $item) {
+            if ($item->isLink()) {
+                @unlink($item->getPathname());
+            }
+        }
+    }
+
     public function extractZip(string $archivePath, string $destination): void
     {
         $zip = new ZipArchive();
@@ -138,6 +258,7 @@ class SourceManager
 
         try {
             $total = 0;
+            $actualTotal = 0;
             $maxTotal = 4 * 1024 * 1024 * 1024;
             $maxEntries = 50000;
             if ($zip->numFiles > $maxEntries) {
@@ -148,7 +269,8 @@ class SourceManager
                 if (! $stat) {
                     continue;
                 }
-                $name = str_replace('\\', '/', $stat['name']);
+                $entryName = (string) $stat['name'];
+                $name = str_replace('\\', '/', $entryName);
                 if ($name === '' || str_starts_with($name, '/') || preg_match('#^[a-zA-Z]:/#', $name) || preg_match('#(^|/)\.\.(/|$)#', $name) || str_contains($name, "\0")) {
                     throw new OperationException('The archive contains an unsafe path.');
                 }
@@ -170,7 +292,10 @@ class SourceManager
                     continue;
                 }
                 File::ensureDirectoryExists(dirname($target), 0775, true);
-                $stream = $zip->getStream($name);
+                // Look the entry up by its original name: archives built on Windows
+                // (for example PowerShell Compress-Archive) store backslash separators,
+                // so the normalised path used for the target cannot be passed to getStream().
+                $stream = $zip->getStream($entryName);
                 if ($stream === false) {
                     throw new OperationException("Unable to read archive entry [{$name}].");
                 }
@@ -179,9 +304,17 @@ class SourceManager
                     fclose($stream);
                     throw new OperationException("Unable to write extracted file [{$name}].");
                 }
-                stream_copy_to_stream($stream, $out);
+                // Bound the copy by the remaining budget so a zip bomb cannot lie
+                // about its uncompressed size in the central directory.
+                $remaining = $maxTotal - $actualTotal;
+                $copied = stream_copy_to_stream($stream, $out, $remaining + 1);
                 fclose($stream);
                 fclose($out);
+                if ($copied === false || $copied > $remaining) {
+                    @unlink($target);
+                    throw new OperationException('The archive expands beyond the allowed size.');
+                }
+                $actualTotal += $copied;
                 $perms = $stat['external_fops'] ?? null;
                 if (is_int($perms) && ($perms & 0111)) {
                     @chmod($target, 0755);

@@ -8,9 +8,10 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { ArrowLeft, ArrowRight, Check, ChevronDown, Code2, Cpu, FileArchive, GitBranch, Globe2, Layers, Plus, Rocket, Server, Settings2, Trash2, UploadCloud } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, ChevronDown, Code2, Cpu, FileArchive, GitBranch, Globe2, Layers, Plus, Puzzle, Rocket, Server, Settings2, Sparkles, Trash2, UploadCloud } from 'lucide-react';
 import { cn, DEPLOYMENT_METHODS, getErrorMessage } from '@cloud-panel/shared';
-import { ApiError, domainsApi, nodesApi, projectsApi, templatesApi } from '@/lib/api';
+import { addonsApi, ApiError, domainsApi, nodesApi, projectsApi, templatesApi } from '@/lib/api';
+import { AddonPicker, addonLabel, addonsSupportedFor } from '@/components/addon-picker';
 import { PageHeader, RuntimeMark } from '@/components/shared';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -37,6 +38,7 @@ const schema = z.object({
   start_command: z.string().optional(),
   working_directory: z.string().optional(),
   port: z.coerce.number().int().min(1, 'Port is required').max(65535),
+  host_port: z.string().regex(/^\d*$/, 'Enter a port number').refine((v) => v === '' || (Number(v) >= 1024 && Number(v) <= 65535), 'Port must be between 1024 and 65535').optional(),
   health_path: z.string().optional(),
   health_check_grace_seconds: z.coerce.number().int().min(10).max(600),
   cpu_limit: z.coerce.number().min(0.1).max(64),
@@ -56,6 +58,7 @@ const schema = z.object({
   registry_password: z.string().optional(),
   domain: z.string().optional(),
   deploy_now: z.boolean().optional(),
+  addons: z.array(z.string()),
   environment_variables: z.array(z.object({ key: z.string(), value: z.string(), is_secret: z.boolean() })),
 });
 
@@ -70,8 +73,15 @@ function isValidHostname(host: string): boolean {
 type Values = z.infer<typeof schema>;
 
 const VERSION_KIND: Record<string, string> = {
-  laravel: 'PHP', php: 'PHP', node: 'Node.js', next: 'Node.js', react: 'Node.js',
+  laravel: 'PHP', php: 'PHP', node: 'Node.js', next: 'Node.js', react: 'Node.js', vue: 'Node.js',
   python: 'Python', django: 'Python', fastapi: 'Python', flask: 'Python', go: 'Go',
+  telegram_bot_node: 'Node.js', discord_bot_node: 'Node.js',
+  telegram_bot_python: 'Python', discord_bot_python: 'Python',
+};
+
+const BASE_RUNTIME: Record<string, string> = {
+  telegram_bot_node: 'node', discord_bot_node: 'node',
+  telegram_bot_python: 'python', discord_bot_python: 'python',
 };
 
 const VERSION_HINT: Record<string, string> = {
@@ -98,13 +108,19 @@ export default function NewProjectPage() {
   const router = useRouter();
   const [step, setStep] = React.useState(1);
   const [zipFile, setZipFile] = React.useState<File | null>(null);
+  const [zipDragging, setZipDragging] = React.useState(false);
+  const [detectingZip, setDetectingZip] = React.useState(false);
+  const [detectedArchive, setDetectedArchive] = React.useState<import('@cloud-panel/types').DetectedRuntimeMeta | null>(null);
+  const [botToken, setBotToken] = React.useState('');
   const [submitting, setSubmitting] = React.useState(false);
   const [serverError, setServerError] = React.useState<string | null>(null);
 
   const templatesQuery = useQuery({ queryKey: ['runtime-templates'], queryFn: templatesApi.runtime });
   const nodesQuery = useQuery({ queryKey: ['nodes'], queryFn: nodesApi.list });
+  const addonsQuery = useQuery({ queryKey: ['addons'], queryFn: addonsApi.catalog, staleTime: 5 * 60 * 1000 });
   const templates = templatesQuery.data ?? [];
   const nodes = nodesQuery.data ?? [];
+  const addonCatalog = addonsQuery.data ?? [];
 
   const form = useForm<Values>({
     resolver: zodResolver(schema),
@@ -112,10 +128,10 @@ export default function NewProjectPage() {
     defaultValues: {
       name: '', description: '', type: 'application', runtime: 'auto', runtime_version: '', deployment_method: 'github',
       repo_url: '', repo_branch: 'main', source_token: '', image: '', dockerfile_path: 'Dockerfile', compose_file: 'docker-compose.yml', service_name: '',
-      build_command: '', output_directory: '', package_manager: 'npm', start_command: '', working_directory: '', port: 3000, health_path: '/',
+      build_command: '', output_directory: '', package_manager: 'npm', start_command: '', working_directory: '', port: 3000, host_port: '', health_path: '/',
       health_check_grace_seconds: 60, cpu_limit: 1, memory_limit_mb: 512, storage_limit_mb: 1024, node_id: '', auto_deploy: false,
       backup_schedule: '', backup_retention_days: 14, no_cache: false, migrations: false, queue_worker: false, scheduler: false, spa_fallback: false,
-      registry_server: 'https://index.docker.io/v1/', registry_username: '', registry_password: '', domain: '', deploy_now: true, environment_variables: [],
+      registry_server: 'https://index.docker.io/v1/', registry_username: '', registry_password: '', domain: '', deploy_now: true, addons: [], environment_variables: [],
     },
   });
   const { register, handleSubmit, watch, setValue, trigger, control, formState: { errors } } = form;
@@ -124,33 +140,133 @@ export default function NewProjectPage() {
 
   const selectedTemplate = templates.find((t) => t.slug === values.runtime);
   const method = values.deployment_method;
-  const isNativeRuntime = ['laravel', 'php', 'node', 'next', 'react', 'python', 'django', 'fastapi', 'flask', 'go', 'static'].includes(values.runtime);
+  const configuredBaseRuntime = selectedTemplate?.config && typeof selectedTemplate.config.base_runtime === 'string' ? selectedTemplate.config.base_runtime : '';
+  const baseRuntime = BASE_RUNTIME[values.runtime] ?? (configuredBaseRuntime || values.runtime);
+  const isBotPreset = Boolean(selectedTemplate?.config?.process_only);
+  const botTokenKey = isBotPreset ? (String(selectedTemplate?.config?.bot || '') === 'discord' ? 'DISCORD_TOKEN' : 'BOT_TOKEN') : null;
+  const isNativeRuntime = ['laravel', 'php', 'node', 'next', 'react', 'vue', 'python', 'django', 'fastapi', 'flask', 'go', 'static'].includes(baseRuntime);
+  const addonsSupported = addonsSupportedFor(values.runtime, method, selectedTemplate);
+  const selectedAddons = values.addons ?? [];
+  const hasBrowserAddon = selectedAddons.some((id) => id === 'chromium' || id === 'firefox');
+
+  React.useEffect(() => {
+    if (!addonsSupported && (values.addons?.length ?? 0) > 0) {
+      setValue('addons', []);
+    }
+  }, [addonsSupported, values.addons, setValue]);
+
+  const applyDetectedMeta = (detected: import('@cloud-panel/types').DetectedRuntimeMeta) => {
+    setDetectedArchive(detected);
+    if (detected.runtime && detected.runtime !== 'auto' && !['dockerfile', 'docker_compose', 'image'].includes(method)) {
+      chooseRuntime(detected.runtime);
+    }
+    if (detected.default_port) setValue('port', detected.default_port);
+    if (detected.health_path !== undefined && detected.health_path !== null) setValue('health_path', detected.health_path);
+    if (detected.build_command) setValue('build_command', detected.build_command);
+    if (detected.start_command) setValue('start_command', detected.start_command);
+    else setValue('start_command', '');
+    if (detected.output_directory) setValue('output_directory', detected.output_directory);
+    if (detected.package_manager) setValue('package_manager', detected.package_manager);
+    if (detected.runtime === 'react' || detected.runtime === 'vue') setValue('spa_fallback', true);
+    if (detected.runtime === 'docker_compose' && detected.entrypoint) setValue('service_name', detected.entrypoint);
+    toast.success(`Auto-detected: ${detected.framework || detected.runtime}`, {
+      description: detected.effective_start_command
+        ? `Startup command: ${detected.effective_start_command}`
+        : detected.build_command
+          ? `Build command: ${detected.build_command}`
+          : 'Runtime and port configured automatically.',
+    });
+  };
+
+  const handleZipSelected = async (file: File | null) => {
+    setZipFile(file);
+    setDetectedArchive(null);
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith('.zip')) {
+      toast.error('Please drop a .zip archive');
+      setZipFile(null);
+      return;
+    }
+    if (!values.name.trim()) {
+      const inferredName = file.name.replace(/\.zip$/i, '').replace(/[-_]+/g, ' ').trim();
+      if (inferredName.length >= 2) setValue('name', inferredName.slice(0, 60));
+    }
+    setDetectingZip(true);
+    try {
+      const detected = await projectsApi.detectArchive(file);
+      applyDetectedMeta(detected);
+    } catch {
+      // Non-fatal: full detection also runs on deploy.
+    } finally {
+      setDetectingZip(false);
+    }
+  };
+
+  const detectFromRepo = async () => {
+    if (!values.repo_url?.trim()) {
+      toast.error('Enter a repository URL first');
+      return;
+    }
+    setDetectingZip(true);
+    setDetectedArchive(null);
+    try {
+      const detected = await projectsApi.detectSource({
+        deployment_method: method,
+        repo_url: values.repo_url.trim(),
+        repo_branch: values.repo_branch?.trim() || 'main',
+        source_token: values.source_token?.trim() || undefined,
+      });
+      applyDetectedMeta(detected);
+    } catch (error) {
+      toast.error(error instanceof ApiError ? Object.values(error.errors)[0]?.[0] || error.message : getErrorMessage(error));
+    } finally {
+      setDetectingZip(false);
+    }
+  };
 
   const chooseRuntime = (slug: string) => {
+    if (slug !== values.runtime) setBotToken('');
     setValue('runtime', slug, { shouldValidate: true });
     const template = templates.find((t) => t.slug === slug);
     if (template) {
       if (template.default_port) setValue('port', template.default_port);
-      setValue('health_path', template.health_path || '/');
+      setValue('health_path', template.health_path ?? '/');
       setValue('runtime_version', template.default_version || '');
       setValue('type', template.category === 'static' ? 'static' : template.category === 'custom' ? 'custom' : 'application');
+      if (template.category === 'bot') {
+        // Bots are lightweight long-running processes: start with modest limits
+        // that can still be raised manually under Resource limits.
+        setValue('cpu_limit', 0.5);
+        setValue('memory_limit_mb', 256);
+        setValue('storage_limit_mb', 512);
+      }
     } else {
+      // Auto-detect: reset to the neutral application defaults so a previously
+      // selected template (for example a static site on port 8080) cannot leak in.
       setValue('runtime_version', '');
+      setValue('port', 3000);
+      setValue('health_path', '/');
+      setValue('type', 'application');
     }
   };
 
   const chooseMethod = (value: Values['deployment_method']) => {
     setValue('deployment_method', value);
+    const customRuntimes = ['image', 'dockerfile', 'docker_compose'];
     if (value === 'image') chooseRuntime('image');
     else if (value === 'dockerfile') chooseRuntime('dockerfile');
     else if (value === 'docker_compose') chooseRuntime('docker_compose');
-    else if (['zip', 'local'].includes(value) && ['image', 'dockerfile', 'docker_compose'].includes(values.runtime)) chooseRuntime('static');
+    // A runtime that only makes sense for its own deployment method must not stay
+    // selected after switching to git/source methods, otherwise the backend would
+    // try to render a runtime that has no generated Dockerfile.
+    else if (['zip', 'local'].includes(value) && customRuntimes.includes(values.runtime)) chooseRuntime('static');
+    else if (customRuntimes.includes(values.runtime)) chooseRuntime('auto');
   };
 
   const next = async () => {
     const stepFields: (keyof Values)[][] = [
       ['name', 'runtime', 'deployment_method', 'type'],
-      ['repo_url', 'image', 'port', 'health_path', 'start_command', 'health_check_grace_seconds', 'build_command', 'dockerfile_path', 'compose_file'],
+      ['repo_url', 'image', 'port', 'host_port', 'health_path', 'start_command', 'health_check_grace_seconds', 'build_command', 'dockerfile_path', 'compose_file'],
       ['cpu_limit', 'memory_limit_mb', 'storage_limit_mb', 'backup_retention_days'],
     ];
     const valid = await trigger(stepFields[step - 1] as never);
@@ -189,9 +305,10 @@ export default function NewProjectPage() {
     const put = (key: string, value: unknown) => {
       if (value !== undefined && value !== null && value !== '') buildConfig[key] = value;
     };
+    const dataBaseRuntime = BASE_RUNTIME[data.runtime] ?? data.runtime;
     if (data.build_command) put('build_command', data.build_command);
-    if (['react', 'next'].includes(data.runtime)) put('output_directory', data.output_directory || 'dist');
-    if (['node', 'next', 'react'].includes(data.runtime) && data.package_manager && data.package_manager !== 'auto') put('package_manager', data.package_manager);
+    if (['react', 'vue', 'next'].includes(dataBaseRuntime)) put('output_directory', data.output_directory || 'dist');
+    if (['node', 'next', 'react', 'vue'].includes(dataBaseRuntime) && data.package_manager && data.package_manager !== 'auto') put('package_manager', data.package_manager);
     if (['laravel', 'php'].includes(data.runtime)) {
       buildConfig.migrations = Boolean(data.migrations);
       buildConfig.queue_worker = Boolean(data.queue_worker);
@@ -202,13 +319,20 @@ export default function NewProjectPage() {
       put('compose_file', data.compose_file || 'docker-compose.yml');
       put('service_name', data.service_name);
     }
-    if (data.runtime === 'react' || data.runtime === 'static') buildConfig.spa_fallback = Boolean(data.spa_fallback);
+    if (['react', 'vue', 'static'].includes(data.runtime)) buildConfig.spa_fallback = Boolean(data.spa_fallback);
     if (data.runtime === 'image' && data.registry_username) {
       put('registry_server', data.registry_server || 'https://index.docker.io/v1/');
       put('registry_username', data.registry_username);
       if (data.registry_password) buildConfig.registry_password = data.registry_password;
     }
     buildConfig.no_cache = Boolean(data.no_cache);
+
+    const envVars = data.environment_variables
+      .filter((v) => v.key.trim() !== '')
+      .map((v) => ({ key: v.key.trim(), value: v.value ?? '', is_secret: Boolean(v.is_secret), build_time: false }));
+    if (botTokenKey && botToken.trim() && !envVars.some((v) => v.key === botTokenKey)) {
+      envVars.push({ key: botTokenKey, value: botToken.trim(), is_secret: true, build_time: false });
+    }
 
     const payload: Record<string, unknown> = {
       name: data.name,
@@ -225,6 +349,7 @@ export default function NewProjectPage() {
       start_command: data.start_command || null,
       working_directory: data.working_directory || null,
       port: data.port,
+      host_port: data.host_port ? Number(data.host_port) : null,
       health_path: data.health_path ?? '',
       health_check_grace_seconds: data.health_check_grace_seconds,
       cpu_limit: data.cpu_limit,
@@ -234,9 +359,8 @@ export default function NewProjectPage() {
       auto_deploy: Boolean(data.auto_deploy),
       backup_schedule: data.backup_schedule || null,
       backup_retention_days: data.backup_retention_days,
-      environment_variables: data.environment_variables
-        .filter((v) => v.key.trim() !== '')
-        .map((v) => ({ key: v.key.trim(), value: v.value ?? '', is_secret: Boolean(v.is_secret), build_time: false })),
+      addons: addonsSupported ? (data.addons ?? []) : [],
+      environment_variables: envVars,
     };
 
     try {
@@ -333,7 +457,19 @@ export default function NewProjectPage() {
 
       {serverError ? <div className="rounded-xl border border-danger/25 bg-danger/[0.06] px-4 py-3 text-sm text-danger">{serverError}</div> : null}
 
-      <form onSubmit={handleSubmit(onSubmit)}>
+      <form
+        onSubmit={(event) => {
+          // Never submit while on a previous step. Clicking "Continue" swaps that
+          // button for the submit button in the same spot; without this guard the
+          // click's default action could submit the whole wizard early (or pressing
+          // Enter in a text field would create the project from step 1/2).
+          if (step !== 3) {
+            event.preventDefault();
+            return;
+          }
+          void handleSubmit(onSubmit)(event);
+        }}
+      >
         <div className="grid gap-5 xl:grid-cols-[1fr_340px]">
           <div className="min-w-0 space-y-5">
             {step === 1 ? (
@@ -373,11 +509,12 @@ export default function NewProjectPage() {
                       {templates.map((t) => (
                         <button key={t.slug} type="button" onClick={() => chooseRuntime(t.slug)} disabled={['dockerfile', 'docker_compose', 'image'].includes(t.slug)} className={cn('flex items-center gap-3 rounded-xl border p-3 text-left transition-all disabled:cursor-not-allowed disabled:opacity-40', values.runtime === t.slug ? 'border-primary/50 bg-primary/[0.07] ring-2 ring-primary/15' : 'border-border bg-surface/40 hover:border-border-strong')}>
                           <RuntimeMark runtime={t.slug} />
-                          <div className="min-w-0"><p className="truncate text-[13px] font-medium">{t.name}</p><p className="truncate text-[11.5px] text-muted-foreground">{t.category === 'static' ? 'Static hosting' : t.version_options.length > 1 ? `Default ${t.default_version} · ${t.version_options.length} versions` : t.default_version ? `Default ${t.default_version}` : 'Custom build'}</p></div>
+                          <div className="min-w-0"><p className="truncate text-[13px] font-medium">{t.name}</p><p className="truncate text-[11.5px] text-muted-foreground">{t.category === 'static' ? 'Static hosting' : t.category === 'bot' ? 'Bot preset · process health' : t.version_options.length > 1 ? `Default ${t.default_version} · ${t.version_options.length} versions` : t.default_version ? `Default ${t.default_version}` : 'Custom build'}</p></div>
                         </button>
                       ))}
                     </div>
                     {selectedTemplate?.description ? <p className="mt-4 rounded-xl border border-border bg-surface/50 px-3.5 py-3 text-[12.5px] leading-relaxed text-muted-foreground">{selectedTemplate.description}</p> : null}
+                    {isBotPreset ? <p className="mt-3 rounded-xl border border-info/25 bg-info/[0.05] px-3.5 py-3 text-[12.5px] leading-relaxed text-info">No HTTP server or domain is needed. Add the bot token (for example <code className="font-mono">BOT_TOKEN</code> or <code className="font-mono">DISCORD_TOKEN</code>) under Environment variables on step 3. The bot runs as a persistent process and the deployment succeeds when the container stays up without restarting; crashes show the container logs in the deployment view.</p> : null}
                     {selectedTemplate && selectedTemplate.version_options.length > 0 ? (
                       <div className="mt-4 grid gap-4 sm:grid-cols-2">
                         <Field
@@ -428,6 +565,30 @@ export default function NewProjectPage() {
                         <Field label="Access token" htmlFor="source_token" hint="Optional. Stored encrypted and never logged.">
                           <PasswordInput id="source_token" placeholder="ghp_… or glpat-…" autoComplete="off" {...register('source_token')} />
                         </Field>
+                        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface/50 px-4 py-3 sm:col-span-2">
+                          <div className="min-w-0">
+                            <p className="text-[13px] font-medium">Auto-detect framework &amp; startup command</p>
+                            <p className="text-xs text-muted-foreground">Inspect repository files to pre-fill runtime, build command, startup command and port.</p>
+                          </div>
+                          <Button type="button" size="sm" variant="secondary" loading={detectingZip} disabled={!values.repo_url?.trim()} onClick={() => void detectFromRepo()}>
+                            <Sparkles className="size-3.5" /> Auto-detect from repo
+                          </Button>
+                        </div>
+                        {detectedArchive ? (
+                          <div className="rounded-xl border border-success/30 bg-success/[0.05] p-3.5 text-xs sm:col-span-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Badge variant="success">Auto-detected: {detectedArchive.framework || detectedArchive.runtime}</Badge>
+                              {detectedArchive.package_manager ? <Badge variant="secondary">{detectedArchive.package_manager}</Badge> : null}
+                              {detectedArchive.default_port ? <Badge variant="secondary" className="font-mono">port :{detectedArchive.default_port}</Badge> : null}
+                            </div>
+                            <div className="mt-2 grid gap-1 text-muted-foreground sm:grid-cols-2">
+                              {detectedArchive.build_command ? <p>Build: <code className="font-mono text-foreground">{detectedArchive.build_command}</code></p> : null}
+                              {(detectedArchive.effective_start_command || detectedArchive.start_command) ? <p>Startup: <code className="font-mono text-foreground">{detectedArchive.effective_start_command || detectedArchive.start_command}</code></p> : null}
+                              {detectedArchive.output_directory ? <p>Output: <code className="font-mono text-foreground">{detectedArchive.output_directory}</code></p> : null}
+                              {detectedArchive.entrypoint ? <p>Entry: <code className="font-mono text-foreground">{detectedArchive.entrypoint}</code></p> : null}
+                            </div>
+                          </div>
+                        ) : null}
                         {method === 'github' ? (
                           <label className="flex items-center justify-between gap-4 rounded-xl border border-border bg-surface/50 p-3.5 sm:col-span-2">
                             <span><span className="block text-[13px] font-medium">Auto-deploy on push</span><span className="block text-xs text-muted-foreground">A signed GitHub webhook URL is generated after creation. Only pushes to this branch deploy.</span></span>
@@ -449,13 +610,52 @@ export default function NewProjectPage() {
                     ) : null}
 
                     {['zip', 'local'].includes(method) ? (
-                      <div className="sm:col-span-2">
-                        <label className={cn('flex cursor-pointer flex-col items-center justify-center rounded-2xl border border-dashed p-8 text-center transition-colors', zipFile ? 'border-primary/40 bg-primary/[0.04]' : 'border-border-strong bg-surface/40 hover:border-primary/40 hover:bg-primary/[0.03]')}>
-                          <input type="file" accept=".zip,application/zip" className="sr-only" onChange={(e) => setZipFile(e.target.files?.[0] || null)} />
-                          {zipFile ? <FileArchive className="size-8 text-primary" /> : <UploadCloud className="size-8 text-muted-foreground" />}
-                          <p className="mt-3 text-sm font-medium">{zipFile ? zipFile.name : 'Drop or select a ZIP archive'}</p>
-                          <p className="mt-1 text-xs text-muted-foreground">{zipFile ? `${(zipFile.size / 1024 / 1024).toFixed(2)} MB selected · click to replace` : 'Up to 512 MB. A single top-level folder is unwrapped automatically. .git and node_modules are not required.'}</p>
+                      <div className="space-y-3 sm:col-span-2">
+                        <label
+                          onDragEnter={(e) => { e.preventDefault(); setZipDragging(true); }}
+                          onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; setZipDragging(true); }}
+                          onDragLeave={(e) => { e.preventDefault(); setZipDragging(false); }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            setZipDragging(false);
+                            const dropped = e.dataTransfer.files?.[0] || null;
+                            if (dropped) void handleZipSelected(dropped);
+                          }}
+                          className={cn(
+                            'flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed p-8 text-center transition-all',
+                            zipDragging
+                              ? 'scale-[1.01] border-primary bg-primary/[0.08] ring-4 ring-primary/15'
+                              : zipFile
+                                ? 'border-primary/40 bg-primary/[0.04]'
+                                : 'border-border-strong bg-surface/40 hover:border-primary/40 hover:bg-primary/[0.03]',
+                          )}
+                        >
+                          <input type="file" accept=".zip,application/zip" className="sr-only" onChange={(e) => void handleZipSelected(e.target.files?.[0] || null)} />
+                          {zipFile ? <FileArchive className="size-8 text-primary" /> : <UploadCloud className={cn('size-8', zipDragging ? 'text-primary' : 'text-muted-foreground')} />}
+                          <p className="mt-3 text-sm font-medium">
+                            {detectingZip ? 'Inspecting archive & auto-detecting framework…' : zipDragging ? 'Release to drop ZIP archive' : zipFile ? zipFile.name : 'Drag & drop or click to select a ZIP archive'}
+                          </p>
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            {zipFile
+                              ? `${(zipFile.size / 1024 / 1024).toFixed(2)} MB selected · drop or click to replace`
+                              : 'Up to 512 MB. Auto-detects Laravel, Next.js, React, Vue.js, Node, Python, Go & startup commands.'}
+                          </p>
                         </label>
+                        {detectedArchive ? (
+                          <div className="rounded-xl border border-success/30 bg-success/[0.05] p-3.5 text-xs">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Badge variant="success">Auto-detected: {detectedArchive.framework || detectedArchive.runtime}</Badge>
+                              {detectedArchive.package_manager ? <Badge variant="secondary">{detectedArchive.package_manager}</Badge> : null}
+                              {detectedArchive.default_port ? <Badge variant="secondary" className="font-mono">port :{detectedArchive.default_port}</Badge> : null}
+                            </div>
+                            <div className="mt-2 grid gap-1 text-muted-foreground sm:grid-cols-2">
+                              {detectedArchive.build_command ? <p>Build: <code className="font-mono text-foreground">{detectedArchive.build_command}</code></p> : null}
+                              {detectedArchive.start_command ? <p>Start: <code className="font-mono text-foreground">{detectedArchive.start_command}</code></p> : null}
+                              {detectedArchive.output_directory ? <p>Output: <code className="font-mono text-foreground">{detectedArchive.output_directory}</code></p> : null}
+                              {detectedArchive.entrypoint ? <p>Entry: <code className="font-mono text-foreground">{detectedArchive.entrypoint}</code></p> : null}
+                            </div>
+                          </div>
+                        ) : null}
                         {method === 'local' ? <p className="mt-2 text-xs text-muted-foreground">You can also leave this empty and deploy later with <code className="rounded bg-surface-2 px-1.5 py-0.5 font-mono">cloudctl deploy</code> from your machine.</p> : null}
                       </div>
                     ) : null}
@@ -477,29 +677,29 @@ export default function NewProjectPage() {
                       </>
                     ) : null}
 
-                    {['node', 'next', 'react', 'python', 'django', 'fastapi', 'flask', 'go'].includes(values.runtime) || method === 'dockerfile' || method === 'image' ? (
+                    {['node', 'next', 'react', 'vue', 'python', 'django', 'fastapi', 'flask', 'go'].includes(baseRuntime) || method === 'dockerfile' || method === 'image' ? (
                       <>
-                        {['node', 'next', 'react'].includes(values.runtime) ? (
+                        {['node', 'next', 'react', 'vue'].includes(baseRuntime) ? (
                           <Field label="Package manager" htmlFor="package_manager">
                             <NativeSelect id="package_manager" {...register('package_manager')}>
                               <option value="auto">Auto-detect from lockfile</option><option value="npm">npm</option><option value="pnpm">pnpm</option><option value="yarn">yarn</option>
                             </NativeSelect>
                           </Field>
                         ) : null}
-                        {!['node', 'next', 'react', 'static', 'laravel', 'php'].includes(values.runtime) || method === 'dockerfile' || method === 'image' ? (
-                          <Field label="Build command" htmlFor="build_command" hint={values.runtime === 'go' ? 'Default: CGO_ENABLED=0 GOOS=linux go build -o /out/app .' : 'Run inside the isolated Docker build environment.'} error={errors.build_command?.message}>
-                            <Input id="build_command" placeholder={values.runtime === 'go' ? 'go build -o /out/app ./cmd/server' : 'e.g. npm run build'} {...register('build_command')} />
+                        {!['node', 'next', 'react', 'vue', 'static', 'laravel', 'php'].includes(baseRuntime) || method === 'dockerfile' || method === 'image' ? (
+                          <Field label="Build command" htmlFor="build_command" hint={baseRuntime === 'go' ? 'Default: CGO_ENABLED=0 GOOS=linux go build -o /out/app .' : 'Run inside the isolated Docker build environment.'} error={errors.build_command?.message}>
+                            <Input id="build_command" placeholder={baseRuntime === 'go' ? 'go build -o /out/app ./cmd/server' : 'e.g. npm run build'} {...register('build_command')} />
                           </Field>
                         ) : null}
-                        {['react', 'next'].includes(values.runtime) ? (
-                          <Field label="Build output directory" htmlFor="output_directory" hint="React/Vite: dist (or build for CRA). Next.js serves the full build and ignores this."><Input id="output_directory" placeholder="dist" {...register('output_directory')} /></Field>
+                        {['react', 'vue', 'next'].includes(values.runtime) ? (
+                          <Field label="Build output directory" htmlFor="output_directory" hint="React/Vue/Vite: dist (or build for CRA). Next.js serves the full build and ignores this."><Input id="output_directory" placeholder="dist" {...register('output_directory')} /></Field>
                         ) : null}
                       </>
                     ) : null}
 
-                    {values.runtime !== 'static' && values.runtime !== 'react' ? (
-                      <Field label="Start command" htmlFor="start_command" hint="Executed inside the container. Leave empty to use the image or runtime default. Use {{PORT}} for the app port." className="sm:col-span-2" error={errors.start_command?.message}>
-                        <Input id="start_command" className="font-mono text-[12.5px]" placeholder={values.runtime === 'next' ? 'npm run start -- -p 3000 -H 0.0.0.0' : values.runtime === 'node' ? 'npm run start' : 'e.g. uvicorn main:app --host 0.0.0.0 --port 8000'} {...register('start_command')} />
+                    {!['static', 'react', 'vue'].includes(values.runtime) ? (
+                      <Field label="Start command" htmlFor="start_command" hint="Executed inside the container. Leave empty to auto-detect from your project files. Use {{PORT}} for the app port." className="sm:col-span-2" error={errors.start_command?.message}>
+                        <Input id="start_command" className="font-mono text-[12.5px]" placeholder={baseRuntime === 'next' ? 'npm run start -- -p {{PORT}} -H 0.0.0.0 (auto-detected)' : baseRuntime === 'node' ? 'npm run start (auto-detected)' : isBotPreset ? 'python bot.py (auto-detected)' : 'Auto-detected from framework'} {...register('start_command')} />
                       </Field>
                     ) : null}
 
@@ -518,21 +718,50 @@ export default function NewProjectPage() {
                       </div>
                     ) : null}
 
-                    {['react', 'static'].includes(values.runtime) ? (
+                    {['react', 'vue', 'static'].includes(values.runtime) ? (
                       <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface/50 p-3.5 sm:col-span-2">
-                        <span><span className="block text-[13px] font-medium">SPA fallback routing</span><span className="block text-xs text-muted-foreground">Serve index.html for unknown paths (React Router). Disable for multi-page static sites.</span></span>
+                        <span><span className="block text-[13px] font-medium">SPA fallback routing</span><span className="block text-xs text-muted-foreground">Serve index.html for unknown paths (React Router / Vue Router). Disable for multi-page static sites.</span></span>
                         <Switch checked={Boolean(values.spa_fallback)} onCheckedChange={(v) => setValue('spa_fallback', v)} />
                       </label>
                     ) : null}
 
                     <Field label="Container port" htmlFor="port" required error={errors.port?.message} hint="The port your app listens on inside the container. Traefik routes domains to it."><Input id="port" type="number" {...register('port')} /></Field>
-                    <Field label="Health check path" htmlFor="health_path" error={errors.health_path?.message} hint="HTTP path checked from inside the container. Leave empty to use the running state only."><Input id="health_path" placeholder="/" {...register('health_path')} /></Field>
+                    <Field label="Public HTTP port (optional)" htmlFor="host_port" error={errors.host_port?.message} hint="Direct access on http://<vps-ip>:<port>. Leave empty to auto-assign a random free port; enter any port from 1024 to 65535 to customise."><Input id="host_port" type="number" min={1024} max={65535} placeholder="Auto (random 10000-19999)" {...register('host_port')} /></Field>
+                    <Field label="Health check path" htmlFor="health_path" error={errors.health_path?.message} hint="HTTP path checked from inside the container. Leave empty for Telegram/Discord bots and background workers that do not listen on HTTP."><Input id="health_path" placeholder="/ (leave empty for bots/workers)" {...register('health_path')} /></Field>
                     <Field label="Health check grace period (seconds)" htmlFor="grace" error={errors.health_check_grace_seconds?.message} hint="How long to wait for the app to become healthy before failing the deployment."><Input id="grace" type="number" {...register('health_check_grace_seconds')} /></Field>
                     <Field label="Working directory" htmlFor="working_directory" error={errors.working_directory?.message} hint="Optional absolute path inside the container, e.g. /app."><Input id="working_directory" placeholder="/app" {...register('working_directory')} /></Field>
                     <label className="flex items-center gap-3 rounded-xl border border-border bg-surface/50 p-3.5 sm:col-span-2">
                       <input type="checkbox" className="size-4 accent-[var(--primary)]" {...register('no_cache')} />
                       <span><span className="block text-[13px] font-medium">Build without Docker cache</span><span className="block text-xs text-muted-foreground">Slower, but guarantees fresh dependencies. Recommended after dependency changes.</span></span>
                     </label>
+                  </CardContent>
+                </Card>
+
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="flex items-center gap-2"><Puzzle className="size-4 text-primary" /> Add-ons</CardTitle>
+                    <CardDescription>Install extra system tools into the runtime image at build time. Great for media bots and headless-browser web apps.</CardDescription>
+                  </CardHeader>
+                  <CardContent className="space-y-3">
+                    {addonsSupported ? (
+                      <>
+                        <AddonPicker addons={addonCatalog} selected={selectedAddons} onChange={(next) => setValue('addons', next)} loading={addonsQuery.isLoading} />
+                        <div className="rounded-xl border border-border bg-surface/50 px-3.5 py-3 text-[12px] leading-relaxed text-muted-foreground">
+                          Add-ons are baked into the image during the Docker build and reapplied on every deploy.{values.runtime === 'auto' ? ' With Auto-detect, they are applied only when the detected runtime is a bot or server app (Node.js, Next.js, Python, Laravel/PHP, Go).' : ''} Headless browsers ship with Docker-safe flags: Puppeteer and whatsapp-web.js pick up <code className="font-mono">PUPPETEER_EXECUTABLE_PATH</code> automatically; for Playwright Chromium pass <code className="font-mono">executablePath: process.env.CHROME_BIN</code>. Firefox automation can launch <code className="font-mono">FIREFOX_BIN</code> with <code className="font-mono">MOZ_HEADLESS=1</code>.
+                        </div>
+                        {hasBrowserAddon && Number(values.memory_limit_mb) < 1024 ? (
+                          <div className="rounded-xl border border-warning/25 bg-warning/[0.05] px-3.5 py-3 text-[12px] leading-relaxed text-warning">
+                            Headless browsers usually need at least 1 GB RAM. The current memory limit is {values.memory_limit_mb} MB — raise it under Resource limits on step 3.
+                          </div>
+                        ) : null}
+                      </>
+                    ) : (
+                      <div className="rounded-xl border border-dashed border-border px-4 py-4 text-[12.5px] leading-relaxed text-muted-foreground">
+                        {['image', 'dockerfile', 'docker_compose'].includes(method)
+                          ? 'Custom Dockerfile, Compose and prebuilt image projects install their own system packages. Choose a Cloud Panel runtime (Node.js, Python, PHP, Go or a bot preset) to use add-ons.'
+                          : 'Add-ons are available for bot and server runtimes (Node.js, Next.js, Python, Django, FastAPI, Flask, Laravel, PHP, Go). Static, React and Vue sites are served as prebuilt files and cannot run system tools.'}
+                      </div>
+                    )}
                   </CardContent>
                 </Card>
               </>
@@ -552,6 +781,23 @@ export default function NewProjectPage() {
                 <Card>
                   <CardHeader><CardTitle>Environment variables</CardTitle><CardDescription>Injected at container start. Secret values are encrypted in the database and masked in API responses.</CardDescription></CardHeader>
                   <CardContent className="space-y-2.5">
+                    {botTokenKey ? (
+                      <div className="rounded-xl border border-primary/25 bg-primary/[0.04] p-3.5">
+                        <Field
+                          label={`${botTokenKey} — bot token`}
+                          htmlFor="bot-token"
+                          hint={`Optional now — saved encrypted as a secret environment variable named ${botTokenKey} and injected into the bot at runtime. Leave empty to configure it later under Environment.`}
+                        >
+                          <PasswordInput
+                            id="bot-token"
+                            value={botToken}
+                            onChange={(e) => setBotToken(e.target.value)}
+                            placeholder={botTokenKey === 'DISCORD_TOKEN' ? 'Paste the bot token from the Discord Developer Portal' : 'Paste the bot token from @BotFather'}
+                            autoComplete="off"
+                          />
+                        </Field>
+                      </div>
+                    ) : null}
                     {envFields.length === 0 ? <p className="rounded-xl border border-dashed border-border px-4 py-5 text-center text-[13px] text-muted-foreground">No variables yet. Add APP_KEY, API tokens or feature flags — you can also add them after creating the project.</p> : null}
                     {envFields.map((field, index) => (
                       <div key={field.id} className="grid gap-2 sm:grid-cols-[1fr_1.4fr_auto_auto]">
@@ -626,9 +872,11 @@ export default function NewProjectPage() {
               </div>
               <CardContent className="space-y-3 p-5 pt-5 text-[13px]">
                 <div className="flex justify-between gap-3"><span className="text-muted-foreground">Runtime</span><span className="text-right font-medium">{values.runtime === 'auto' ? 'Auto-detect' : selectedTemplate?.name || values.runtime}{values.runtime_version ? ` ${values.runtime_version}` : ''}</span></div>
-                <div className="flex justify-between gap-3"><span className="text-muted-foreground">Port</span><span className="font-mono">{values.port || '—'}</span></div>
+                <div className="flex justify-between gap-3"><span className="text-muted-foreground">Container port</span><span className="font-mono">{values.port || '—'}</span></div>
+                <div className="flex justify-between gap-3"><span className="text-muted-foreground">Direct URL</span><span className="font-mono text-[11.5px]">http://{nodes.find((n) => n.id === values.node_id)?.labels?.public_ip || 'your-vps-ip'}:{values.host_port || 'auto'}</span></div>
                 <div className="flex justify-between gap-3"><span className="text-muted-foreground">Resources</span><span className="text-right font-medium">{values.cpu_limit} vCPU · {values.memory_limit_mb} MB</span></div>
-                <div className="flex justify-between gap-3"><span className="text-muted-foreground">Health path</span><span className="font-mono">{values.health_path || '—'}</span></div>
+                <div className="flex justify-between gap-3"><span className="text-muted-foreground">Health check</span><span className="text-right font-mono">{values.health_path ? values.health_path : isBotPreset ? 'Process stability' : 'Process stability (no HTTP)'}</span></div>
+                {selectedAddons.length > 0 ? <div className="flex justify-between gap-3"><span className="shrink-0 text-muted-foreground">Add-ons</span><span className="text-right font-medium">{selectedAddons.map((addonId) => addonLabel(addonCatalog, addonId)).join(', ')}</span></div> : null}
                 <div className="flex justify-between gap-3"><span className="text-muted-foreground">Node</span><span className="text-right font-medium">{nodes.find((n) => n.id === values.node_id)?.name || 'Auto-select'}</span></div>
                 {method === 'image' ? <Badge variant="info" className="w-fit">Prebuilt image — no build step</Badge> : null}
                 {['zip', 'local'].includes(method) ? <Badge variant={zipFile ? 'success' : 'warning'} className="w-fit">{zipFile ? `Archive: ${zipFile.name}` : 'Archive not attached yet'}</Badge> : null}
@@ -639,9 +887,9 @@ export default function NewProjectPage() {
             <div className="flex flex-col gap-2">
               {step > 1 ? <Button type="button" variant="secondary" onClick={() => setStep((s) => s - 1)}><ArrowLeft /> Previous step</Button> : null}
               {step < 3 ? (
-                <Button type="button" onClick={() => void next()}>Continue <ArrowRight /></Button>
+                <Button key="continue" type="button" onClick={() => void next()}>Continue <ArrowRight /></Button>
               ) : (
-                <Button type="submit" size="lg" loading={submitting}><Rocket /> {values.deploy_now ? 'Create & deploy' : 'Create project'}</Button>
+                <Button key="submit" type="submit" size="lg" loading={submitting}><Rocket /> {values.deploy_now ? 'Create & deploy' : 'Create project'}</Button>
               )}
               <Button type="button" variant="ghost" asChild><Link href="/projects">Cancel</Link></Button>
             </div>

@@ -3,13 +3,17 @@
 namespace Tests\Feature;
 
 use App\Models\Domain;
+use App\Models\Node;
 use App\Models\Project;
+use App\Models\SslCertificate;
 use App\Models\User;
 use App\Services\DomainService;
 use App\Services\RuntimeService;
 use App\Services\SourceManager;
 use App\Services\TraefikService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
@@ -41,8 +45,9 @@ class DomainRoutingTest extends TestCase
         $this->assertSame('letsencrypt', $labels["traefik.http.routers.{$router}.tls.certresolver"]);
         $this->assertSame('3000', $labels["traefik.http.services.{$router}-svc.loadbalancer.server.port"]);
         $this->assertSame('/health', $labels["traefik.http.services.{$router}-svc.loadbalancer.healthcheck.path"]);
-        // Dedicated HTTP router redirects to HTTPS.
+        // Dedicated HTTP router redirects to HTTPS and points at the same service.
         $this->assertSame('web', $labels["traefik.http.routers.{$router}-http.entrypoints"]);
+        $this->assertSame("{$router}-svc", $labels["traefik.http.routers.{$router}-http.service"]);
         $this->assertSame("{$router}-https", $labels["traefik.http.routers.{$router}-http.middlewares"]);
         $this->assertSame('https', $labels["traefik.http.middlewares.{$router}-https.redirectscheme.scheme"]);
     }
@@ -169,6 +174,89 @@ class DomainRoutingTest extends TestCase
         $this->assertFalse($service->hostMatchesCertificate('evil-example.com', '*.example.com'));
     }
 
+    public function test_sync_certificates_marks_domain_active_when_traefik_has_matching_certificate(): void
+    {
+        $node = Node::create([
+            'name' => 'cert-node', 'agent_url' => 'http://127.0.0.1:9090', 'agent_token' => str_repeat('c', 48),
+            'status' => 'online', 'roles' => ['web'], 'labels' => [], 'last_heartbeat_at' => now(),
+        ]);
+        Http::fake([
+            '*/v1/traefik/certificates' => Http::response(['data' => ['certificates' => [[
+                'resolver' => 'letsencrypt',
+                'main' => 'shop.demo-panel.com',
+                'domains' => ['shop.demo-panel.com', 'www.demo-panel.com'],
+                'issuer' => "CN=R11, O=Let's Encrypt",
+                'valid_from' => now()->subDay()->toIso8601String(),
+                'valid_to' => now()->addDays(60)->toIso8601String(),
+            ]]]]),
+        ]);
+
+        $project = $this->project();
+        $project->update(['node_id' => $node->id]);
+        $domain = Domain::create([
+            'project_id' => $project->id, 'host' => 'shop.demo-panel.com', 'type' => 'custom', 'target_port' => 3000,
+            'ssl_enabled' => true, 'redirect_https' => true, 'status' => 'active', 'dns_mode' => 'manual',
+            'verified_at' => now(), 'verification_token' => 'tok',
+        ]);
+
+        $summary = app(DomainService::class)->syncCertificates();
+
+        $this->assertSame(1, $summary['active']);
+        $cert = $domain->certificate()->firstOrFail();
+        $this->assertSame('active', $cert->status);
+        $this->assertSame("Let's Encrypt", $cert->issuer);
+        $this->assertNull($cert->error_message);
+    }
+
+    public function test_acme_defaults_never_use_reserved_example_email_addresses(): void
+    {
+        $compose = (string) file_get_contents(base_path('../../docker-compose.yml'));
+        $this->assertStringContainsString('--certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:-}', $compose);
+        $this->assertStringContainsString('--certificatesresolvers.cloudflare.acme.email=${ACME_EMAIL:-}', $compose);
+        $this->assertStringNotContainsString('acme.email=${ACME_EMAIL:-admin@example.com}', $compose);
+
+        $agentInstaller = (string) file_get_contents(base_path('../../infrastructure/cloud-init/install-agent.sh'));
+        $this->assertStringNotContainsString('acme.email=${ACME_EMAIL:-admin@example.com}', $agentInstaller);
+
+        $envExample = (string) file_get_contents(base_path('../../.env.example'));
+        $this->assertMatchesRegularExpression('/^ACME_EMAIL=\s*$/m', $envExample);
+    }
+
+    public function test_sync_certificates_does_not_downgrade_active_certificate_when_traefik_lookup_fails(): void
+    {
+        $node = Node::create([
+            'name' => 'cert-node', 'agent_url' => 'http://127.0.0.1:9090', 'agent_token' => str_repeat('c', 48),
+            'status' => 'online', 'roles' => ['web'], 'labels' => [], 'last_heartbeat_at' => now(),
+        ]);
+        Http::fake([
+            '*/v1/traefik/certificates' => Http::response(['data' => [
+                'certificates' => [],
+                'warning' => 'Traefik container cp-traefik was not found',
+            ]]),
+        ]);
+
+        $project = $this->project();
+        $project->update(['node_id' => $node->id]);
+        $domain = Domain::create([
+            'project_id' => $project->id, 'host' => 'shop.demo-panel.com', 'type' => 'custom', 'target_port' => 3000,
+            'ssl_enabled' => true, 'redirect_https' => true, 'status' => 'active', 'dns_mode' => 'manual',
+            'verified_at' => now(), 'verification_token' => 'tok',
+        ]);
+        SslCertificate::create([
+            'domain_id' => $domain->id, 'project_id' => $project->id, 'primary_domain' => $domain->host,
+            'domains' => [$domain->host], 'issuer' => "Let's Encrypt", 'status' => 'active',
+            'issued_at' => now()->subDays(10), 'expires_at' => now()->addDays(60), 'renewal_status' => 'idle',
+        ]);
+
+        $summary = app(DomainService::class)->syncCertificates();
+
+        $this->assertSame(1, $summary['active']);
+        $this->assertSame(0, $summary['pending']);
+        $cert = $domain->certificate()->firstOrFail();
+        $this->assertSame('active', $cert->status);
+        $this->assertStringContainsString('Traefik container cp-traefik was not found', (string) $cert->error_message);
+    }
+
     public function test_pending_domain_verification_fails_when_dns_records_are_missing(): void
     {
         Sanctum::actingAs(User::factory()->create(['is_admin' => true]));
@@ -221,5 +309,141 @@ class DomainRoutingTest extends TestCase
         $this->assertSame('npm', $detected['package_manager']);
         array_map('unlink', glob($tmp.'/*') ?: []);
         @rmdir($tmp);
+    }
+
+    public function test_domain_can_be_paused_and_resumed_without_deletion(): void
+    {
+        Sanctum::actingAs(User::factory()->create(['is_admin' => true]));
+        $project = $this->project();
+        $domain = Domain::create([
+            'project_id' => $project->id, 'host' => 'pause.localhost', 'type' => 'subdomain', 'target_port' => 3000,
+            'ssl_enabled' => false, 'status' => 'active', 'dns_mode' => 'manual', 'verified_at' => now(),
+        ]);
+
+        $this->postJson("/api/domains/{$domain->id}/toggle", ['enabled' => false])
+            ->assertOk()
+            ->assertJsonPath('data.status', 'disabled');
+
+        $this->postJson("/api/domains/{$domain->id}/toggle", ['enabled' => true])
+            ->assertOk()
+            ->assertJsonPath('data.status', 'active');
+    }
+
+    public function test_internal_domain_ssl_issue_reports_internal_status(): void
+    {
+        Sanctum::actingAs(User::factory()->create(['is_admin' => true]));
+        $project = $this->project();
+        $domain = Domain::create([
+            'project_id' => $project->id, 'host' => 'dev.localhost', 'type' => 'subdomain', 'target_port' => 3000,
+            'ssl_enabled' => true, 'status' => 'active', 'dns_mode' => 'manual', 'verified_at' => now(),
+        ]);
+
+        $this->postJson("/api/domains/{$domain->id}/ssl/issue")
+            ->assertOk()
+            ->assertJsonPath('data.certificate.status', 'internal');
+    }
+
+    public function test_basic_auth_requires_credentials_and_encrypts_users_at_rest(): void
+    {
+        Sanctum::actingAs(User::factory()->create(['is_admin' => true]));
+        $project = $this->project();
+        $domain = Domain::create([
+            'project_id' => $project->id, 'host' => 'secure.example.com', 'type' => 'custom', 'target_port' => 3000,
+            'ssl_enabled' => true, 'status' => 'active', 'dns_mode' => 'manual', 'verified_at' => now(),
+        ]);
+
+        $this->patchJson("/api/domains/{$domain->id}", ['basic_auth_enabled' => true])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('basic_auth_password');
+        $domain->refresh();
+        $this->assertFalse($domain->basic_auth_enabled);
+
+        $this->patchJson("/api/domains/{$domain->id}", ['basic_auth_username' => 'admin'])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('basic_auth_password');
+
+        $this->patchJson("/api/domains/{$domain->id}", [
+            'basic_auth_enabled' => true,
+            'basic_auth_username' => 'admin',
+            'basic_auth_password' => 'Sup3rSecret!',
+        ])->assertOk()->assertJsonPath('data.basic_auth_enabled', true);
+
+        $domain->refresh();
+        $this->assertTrue($domain->basic_auth_enabled);
+        $this->assertStringStartsWith('admin:$2y$', (string) $domain->basic_auth_users);
+        $this->assertStringNotContainsString('Sup3rSecret!', (string) $domain->basic_auth_users);
+        $this->assertArrayNotHasKey('basic_auth_users', $domain->toArray());
+
+        $raw = (string) DB::table('domains')->where('id', $domain->id)->value('basic_auth_users');
+        $this->assertStringNotContainsString('admin:', $raw);
+        $this->assertStringNotContainsString('Sup3rSecret!', $raw);
+    }
+
+    public function test_custom_ssl_validates_certificate_hostname_and_encrypts_private_key(): void
+    {
+        if (! function_exists('openssl_pkey_new')) {
+            $this->markTestSkipped('OpenSSL PHP extension is required for certificate generation.');
+        }
+        Sanctum::actingAs(User::factory()->create(['is_admin' => true]));
+        $project = $this->project();
+        $domain = Domain::create([
+            'project_id' => $project->id, 'host' => 'secure.example.com', 'type' => 'custom', 'target_port' => 3000,
+            'ssl_enabled' => false, 'status' => 'active', 'dns_mode' => 'manual', 'verified_at' => now(),
+        ]);
+
+        $certFor = function (string $commonName): array {
+            $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
+            if ($key === false) {
+                return ['', ''];
+            }
+            $csr = openssl_csr_new(['commonName' => $commonName], $key, ['digest_alg' => 'sha256']);
+            $cert = $csr !== false ? openssl_csr_sign($csr, null, $key, 30, ['digest_alg' => 'sha256']) : false;
+            if ($cert === false) {
+                return ['', ''];
+            }
+            openssl_x509_export($cert, $certPem);
+            openssl_pkey_export($key, $keyPem);
+
+            return [(string) $certPem, (string) $keyPem];
+        };
+
+        [$wrongCert, $wrongKey] = $certFor('other.example.com');
+        if ($wrongCert === '') {
+            $this->markTestSkipped('Unable to generate test certificates with OpenSSL.');
+        }
+        $this->postJson("/api/domains/{$domain->id}/custom-ssl", [
+            'certificate' => $wrongCert,
+            'private_key' => $wrongKey,
+        ])->assertStatus(422)->assertJsonValidationErrors('certificate');
+        $this->assertFalse($domain->fresh()->has_custom_ssl);
+
+        [$matchingCert, $matchingKey] = $certFor('secure.example.com');
+        $this->postJson("/api/domains/{$domain->id}/custom-ssl", [
+            'certificate' => $matchingCert,
+            'private_key' => $matchingKey,
+        ])->assertOk()->assertJsonPath('data.has_custom_ssl', true);
+
+        $domain->refresh();
+        $this->assertTrue($domain->has_custom_ssl);
+        $rawCert = (string) DB::table('domains')->where('id', $domain->id)->value('custom_ssl_cert');
+        $rawKey = (string) DB::table('domains')->where('id', $domain->id)->value('custom_ssl_key');
+        $this->assertStringNotContainsString('BEGIN CERTIFICATE', $rawCert);
+        $this->assertStringNotContainsString('BEGIN PRIVATE KEY', $rawKey);
+        $this->assertArrayNotHasKey('custom_ssl_key', $domain->toArray());
+    }
+
+    public function test_live_ssl_probe_refuses_loopback_private_hosts(): void
+    {
+        $project = $this->project();
+        $domain = Domain::create([
+            'project_id' => $project->id, 'host' => '127.0.0.1', 'type' => 'custom', 'target_port' => 3000,
+            'ssl_enabled' => true, 'status' => 'active', 'dns_mode' => 'manual', 'verified_at' => now(),
+        ]);
+
+        $result = app(DomainService::class)->verifyLiveSsl($domain);
+
+        $this->assertFalse($result['reachable']);
+        $this->assertFalse($result['valid']);
+        $this->assertStringContainsString('Refusing to probe', (string) $result['error']);
     }
 }

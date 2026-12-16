@@ -33,8 +33,14 @@ If a public certificate is still `pending` 15 minutes after the domain became ac
 
 ```env
 CF_DNS_API_TOKEN=<scoped token with Zone:Read + DNS:Edit>
-ACME_EMAIL=you@example.com
+ACME_EMAIL=admin@your-real-domain.com   # optional; leave empty to omit the ACME contact address
 ```
+
+Do not use a reserved `@example.com`, `@example.org` or `@example.net` address for
+`ACME_EMAIL`: Let's Encrypt rejects those with ACME `invalidContact` and Traefik
+can then never issue any certificate (the domain stays **SSL pending**). Leaving
+`ACME_EMAIL` empty is supported and registers the ACME account without a contact
+email.
 
 Compose passes `CF_DNS_API_TOKEN` to Traefik and configures the `cloudflare` ACME resolver (`--certificatesresolvers.cloudflare.acme.dnschallenge.provider=cloudflare`). For non-Compose Traefik installations, see `infrastructure/traefik/traefik.yml`.
 
@@ -63,6 +69,7 @@ This keeps development hosts separate from publicly trusted HTTPS.
 | Symptom | Checks |
 |---|---|
 | Certificate stays `pending` | DNS resolves to the node; ports 80/443 open; Traefik sees the container labels (`docker inspect` / Traefik logs); domain is verified and project running; Traefik ACME storage path is `/letsencrypt/acme.json`; container name matches `AGENT_TRAEFIK_CONTAINER` |
+| Traefik log says `invalidContact` / `contact email has forbidden domain "example.com"` | `ACME_EMAIL` uses a reserved `example.com`/`example.org`/`example.net` address. Set it to a real address or leave it empty, then `docker compose up -d traefik`. Traefik cannot register the ACME account until this is fixed, so every certificate stays pending |
 | `acme.json` errors | The file must exist before Traefik starts and be mode 600 (Compose `traefik-init` handles this) |
 | Wildcard fails | `CF_DNS_API_TOKEN` set in the **Traefik** container, token can edit DNS for that zone, resolver named `cloudflare` |
 | Cloudflare proxy enabled | HTTP-01 may fail depending on Cloudflare settings; use DNS-only while issuing, or rely on Cloudflare's Origin CA / Full (strict) with a valid origin certificate |

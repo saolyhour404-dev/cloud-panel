@@ -290,6 +290,36 @@ class AgentClient
         return $this->request('GET', '/v1/traefik/certificates', timeout: $timeout);
     }
 
+    public function dockerDiskUsage(int $timeout = 30): array
+    {
+        return $this->request('GET', '/v1/system/disk', timeout: $timeout);
+    }
+
+    public function pruneSystem(bool $all = false, int $timeout = 300): array
+    {
+        return $this->request('POST', '/v1/system/prune', json: ['all' => $all], timeout: $timeout);
+    }
+
+    /**
+     * Open public ports in the node's host firewall (UFW or firewalld).
+     *
+     * @param  array<int, array{port: int, protocol: string}>  $ports
+     */
+    public function firewallAllow(array $ports, int $timeout = 60): array
+    {
+        return $this->request('POST', '/v1/firewall/allow', json: ['ports' => $ports], timeout: $timeout);
+    }
+
+    /**
+     * Close public ports previously opened in the node's host firewall.
+     *
+     * @param  array<int, array{port: int, protocol: string}>  $ports
+     */
+    public function firewallRevoke(array $ports, int $timeout = 60): array
+    {
+        return $this->request('POST', '/v1/firewall/revoke', json: ['ports' => $ports], timeout: $timeout);
+    }
+
     public function runContainer(array $spec, int $timeout = 600): array
     {
         return $this->request('POST', '/v1/containers/run', json: $spec, timeout: $timeout);
@@ -317,6 +347,22 @@ class AgentClient
     public function removeVolume(string $name, int $timeout = 60): void
     {
         $this->request('DELETE', '/v1/volumes/'.rawurlencode($name), timeout: $timeout);
+    }
+
+    public function syncVolumeTar(string $volume, string $tarPath, bool $clean = false, int $timeout = 300): array
+    {
+        return $this->uploadFile(
+            'POST',
+            '/v1/volumes/'.rawurlencode($volume).'/sync-tar',
+            $clean ? ['clean' => '1'] : [],
+            $tarPath,
+            $timeout,
+        );
+    }
+
+    public function exportVolumeTar(string $volume, string $sinkPath, int $timeout = 600): int
+    {
+        return $this->downloadToFile('/v1/volumes/'.rawurlencode($volume).'/backup/export', [], $sinkPath, $timeout);
     }
 
     public function logs(string $name, int $tail = 200, bool $timestamps = true, int $timeout = 30): string
@@ -376,6 +422,158 @@ class AgentClient
         }
 
         return $this->uploadFile('POST', '/v1/builds', $query, $tarPath, $timeout);
+    }
+
+    /**
+     * Upload a build context and stream live Docker build events from the agent.
+     * Falls back to a regular JSON response when talking to an older agent.
+     *
+     * @param  callable(array<string, mixed>): void  $onEvent
+     * @return array<string, mixed>
+     *
+     * @throws AgentException
+     */
+    public function buildImageStreaming(string $tarPath, string $tag, ?string $dockerfile = null, array $buildArgs = [], array $labels = [], bool $noCache = false, int $timeout = 2460, ?callable $onEvent = null): array
+    {
+        if (! is_file($tarPath) || ! is_readable($tarPath)) {
+            throw new AgentException('Upload file is missing or unreadable', 0, 'upload_missing');
+        }
+        $query = ['tag' => $tag, 'stream' => '1'];
+        if ($dockerfile) {
+            $query['dockerfile'] = $dockerfile;
+        }
+        if ($buildArgs !== []) {
+            $query['buildArgs'] = self::base64Url(json_encode($buildArgs, JSON_THROW_ON_ERROR));
+        }
+        if ($labels !== []) {
+            $query['labels'] = self::base64Url(json_encode($labels, JSON_THROW_ON_ERROR));
+        }
+        if ($noCache) {
+            $query['noCache'] = '1';
+        }
+
+        $pathWithQuery = $this->pathWithQuery('/v1/builds', $query);
+        $digest = hash_file('sha256', $tarPath);
+        $headers = $this->signedHeadersForDigest('POST', $pathWithQuery, $digest);
+        $headers['Content-Type'] = 'application/octet-stream';
+        $headers['Accept'] = 'application/x-ndjson, application/json';
+        $handle = fopen($tarPath, 'rb');
+        if ($handle === false) {
+            throw new AgentException('Unable to open upload file', 0, 'upload_unreadable');
+        }
+
+        $startedAt = microtime(true);
+        $deadline = $startedAt + max(1, $timeout);
+
+        try {
+            // Streaming requests must not use a transport timeout above ~2147 seconds
+            // (2^31 microseconds): cURL overflows on Windows and aborts immediately with
+            // a misleading "Connection refused". Keep only the connect timeout on the
+            // transport and enforce the overall build deadline while reading the stream.
+            $response = $this->http($timeout)
+                ->timeout(0)
+                ->connectTimeout(min(10, $timeout))
+                ->withHeaders($headers)
+                ->withOptions(['stream' => true])
+                ->withBody($handle, 'application/octet-stream')
+                ->send('POST', $this->baseUrl().$pathWithQuery);
+        } catch (ConnectionException $e) {
+            throw new AgentException('Node agent is unreachable: '.$e->getMessage(), 0, 'agent_unreachable');
+        } catch (Throwable $e) {
+            throw new AgentException('Node agent request failed: '.$e->getMessage(), 0, 'agent_request_failed');
+        } finally {
+            if (is_resource($handle)) {
+                fclose($handle);
+            }
+        }
+
+        $stream = $response->toPsrResponse()->getBody();
+        $contentType = strtolower((string) $response->header('Content-Type'));
+
+        if (! $response->successful()) {
+            $raw = (string) $stream;
+            $json = json_decode($raw, true);
+            throw new AgentException(
+                message: is_array($json) ? ($json['message'] ?? 'Agent operation failed') : ('Agent operation failed with HTTP '.$response->status()),
+                status: $response->status(),
+                errorCode: is_array($json) ? ($json['code'] ?? null) : null,
+                logs: is_array($json) ? (string) ($json['logs'] ?? '') : '',
+                details: is_array($json) ? ($json['details'] ?? []) : [],
+            );
+        }
+
+        if (! str_contains($contentType, 'ndjson')) {
+            $raw = (string) $stream;
+            $json = json_decode($raw, true);
+            if (! is_array($json)) {
+                throw new AgentException('Agent returned an invalid response', $response->status(), 'invalid_agent_response');
+            }
+
+            return $json['data'] ?? $json;
+        }
+
+        $buffer = '';
+        $result = null;
+        $failure = null;
+        $consume = function (string $line) use (&$result, &$failure, $onEvent): void {
+            $line = trim($line);
+            if ($line === '') {
+                return;
+            }
+            $event = json_decode($line, true);
+            if (! is_array($event)) {
+                return;
+            }
+            $type = $event['type'] ?? null;
+            if ($type === 'log') {
+                if ($onEvent !== null) {
+                    $onEvent($event);
+                }
+            } elseif ($type === 'result') {
+                $result = is_array($event['data'] ?? null) ? $event['data'] : null;
+            } elseif ($type === 'error') {
+                $failure = [
+                    'message' => (string) ($event['message'] ?? 'Docker build failed'),
+                    'logs' => (string) ($event['logs'] ?? ''),
+                ];
+            }
+        };
+
+        try {
+            while (! $stream->eof()) {
+                if (microtime(true) > $deadline) {
+                    throw new AgentException("Build stream timed out after {$timeout} seconds", 0, 'agent_stream_timeout');
+                }
+                $chunk = $stream->read(16384);
+                if ($chunk === '') {
+                    usleep(10000);
+
+                    continue;
+                }
+                $buffer .= $chunk;
+                while (($pos = strpos($buffer, "\n")) !== false) {
+                    $line = substr($buffer, 0, $pos);
+                    $buffer = substr($buffer, $pos + 1);
+                    $consume($line);
+                }
+            }
+            if (trim($buffer) !== '') {
+                $consume($buffer);
+            }
+        } catch (AgentException $e) {
+            throw $e;
+        } catch (Throwable $e) {
+            throw new AgentException('Build log stream interrupted: '.$e->getMessage(), 0, 'agent_stream_failed');
+        }
+
+        if ($failure !== null) {
+            throw new AgentException($failure['message'], 422, 'build_failed', $failure['logs']);
+        }
+        if (! is_array($result)) {
+            throw new AgentException('Agent stream ended before the build completed', 502, 'invalid_agent_response');
+        }
+
+        return $result;
     }
 
     public function composeUp(string $project, string $service, array $meta, string $tarPath, int $timeout = 1860): array

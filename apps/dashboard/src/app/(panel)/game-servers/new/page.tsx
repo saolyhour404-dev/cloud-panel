@@ -25,8 +25,7 @@ export default function NewGameServerPage() {
   const [selected, setSelected] = React.useState<GameTemplate | null>(null);
   const [form, setForm] = React.useState({ name: '', node_id: '', image: '', version: '', port: '', host_port: '', cpu_limit: '2', memory_limit_mb: '2048', disk_limit_mb: '10240', startup_command: '', sftp_enabled: true, sftp_port: '', backup_schedule: '', backup_retention_days: '14' });
   const [variables, setVariables] = React.useState<Record<string, string>>({});
-
-  React.useEffect(() => { if (nodes.length > 0 && !form.node_id) setForm((f) => ({ ...f, node_id: nodes[0].id })); }, [nodes, form.node_id]);
+  const selectedNodeId = form.node_id && nodes.some((n) => n.id === form.node_id) ? form.node_id : (nodes[0]?.id || '');
 
   const choose = (template: GameTemplate) => {
     setSelected(template);
@@ -40,7 +39,7 @@ export default function NewGameServerPage() {
 
   const create = useMutation({
     mutationFn: () => gameServersApi.create({
-      name: form.name.trim(), node_id: form.node_id, game_template_id: selected!.id, image: form.image.trim() || selected!.default_image, version: form.version.trim() || null,
+      name: form.name.trim(), node_id: selectedNodeId, game_template_id: selected!.id, image: form.image.trim() || selected!.default_image, version: form.version.trim() || null,
       port: Number(form.port) || selected!.default_port, host_port: form.host_port ? Number(form.host_port) : null, cpu_limit: Number(form.cpu_limit), memory_limit_mb: Number(form.memory_limit_mb), disk_limit_mb: Number(form.disk_limit_mb),
       startup_command: form.startup_command.trim() || null, variables, sftp_enabled: form.sftp_enabled, sftp_port: form.sftp_enabled && form.sftp_port ? Number(form.sftp_port) : null,
       backup_schedule: form.backup_schedule || null, backup_retention_days: Number(form.backup_retention_days),
@@ -75,15 +74,15 @@ export default function NewGameServerPage() {
           </div>
         </>
       ) : (
-        <form onSubmit={(e) => { e.preventDefault(); if (!form.name.trim() || !form.node_id) { toast.error('Name and node are required'); return; } create.mutate(); }} className="grid gap-5 xl:grid-cols-[1fr_340px]">
+        <form onSubmit={(e) => { e.preventDefault(); if (!form.name.trim() || !selectedNodeId) { toast.error('Name and node are required'); return; } create.mutate(); }} className="grid gap-5 xl:grid-cols-[1fr_340px]">
           <div className="space-y-5">
             <Card>
               <CardHeader><CardTitle className="flex items-center gap-2"><Sparkles className="size-4 text-primary" /> Server details</CardTitle><CardDescription>Choose where the server runs and how players reach it.</CardDescription></CardHeader>
               <CardContent className="grid gap-4 sm:grid-cols-2">
                 <Field label="Server name" htmlFor="gs-name" required><Input id="gs-name" placeholder="Survival world" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
-                <Field label="Node" htmlFor="gs-node" required hint="Only nodes with the game or general role are listed."><NativeSelect id="gs-node" value={form.node_id} onChange={(e) => setForm({ ...form, node_id: e.target.value })}><option value="">Select node…</option>{nodes.map((n) => <option key={n.id} value={n.id}>{n.name} — {n.location || 'no location'}</option>)}</NativeSelect></Field>
+                <Field label="Node" htmlFor="gs-node" required hint="Only nodes with the game or general role are listed."><NativeSelect id="gs-node" value={selectedNodeId} onChange={(e) => setForm({ ...form, node_id: e.target.value })}><option value="">Select node…</option>{nodes.map((n) => <option key={n.id} value={n.id}>{n.name} — {n.location || 'no location'}</option>)}</NativeSelect></Field>
                 <Field label="Game port" htmlFor="gs-port" required hint="Container port players connect to."><Input id="gs-port" type="number" value={form.port} onChange={(e) => setForm({ ...form, port: e.target.value })} /></Field>
-                <Field label="Public host port" htmlFor="gs-host-port" hint="Leave empty to publish the same port on the host. Must be free on the node."><Input id="gs-host-port" type="number" placeholder={form.port || String(selected.default_port)} value={form.host_port} onChange={(e) => setForm({ ...form, host_port: e.target.value })} /></Field>
+                <Field label="Public host port" htmlFor="gs-host-port" hint="Leave empty to auto-assign a free public port (needed for multiple servers on one node). Enter a custom free port to override."><Input id="gs-host-port" type="number" placeholder="Auto" value={form.host_port} onChange={(e) => setForm({ ...form, host_port: e.target.value })} /></Field>
                 <Field label="Docker image" htmlFor="gs-image" className="sm:col-span-2" hint="Pre-filled from the template. You can override it with another compatible image."><Input id="gs-image" className="font-mono text-[12.5px]" value={form.image} onChange={(e) => setForm({ ...form, image: e.target.value })} /></Field>
                 <Field label="Version" htmlFor="gs-version" hint="Passed to the template or listed as metadata; use the VERSION variable for Minecraft."><Input id="gs-version" placeholder={selected.default_version || 'latest'} value={form.version} onChange={(e) => setForm({ ...form, version: e.target.value })} /></Field>
                 <Field label="Startup command override" htmlFor="gs-start" hint="Leave empty to use the template/image default."><Input id="gs-start" className="font-mono text-[12.5px]" placeholder={selected.startup_command || 'Image default'} value={form.startup_command} onChange={(e) => setForm({ ...form, startup_command: e.target.value })} /></Field>
@@ -121,8 +120,8 @@ export default function NewGameServerPage() {
             <Card className="overflow-hidden">
               <div className="relative border-b border-border bg-surface-2/50 p-5"><div className="relative flex items-center gap-3"><span className="flex size-11 items-center justify-center rounded-xl border border-primary/25 bg-primary/10 text-primary"><Gamepad2 className="size-5" /></span><div className="min-w-0"><p className="truncate text-sm font-semibold">{form.name || selected.name}</p><p className="truncate text-xs text-muted-foreground">{selected.name} · {selected.game}</p></div></div></div>
               <CardContent className="space-y-3 p-5 pt-5 text-[13px]">
-                <div className="flex justify-between gap-3"><span className="text-muted-foreground">Node</span><span className="text-right font-medium">{nodes.find((n) => n.id === form.node_id)?.name || 'Not selected'}</span></div>
-                <div className="flex justify-between gap-3"><span className="text-muted-foreground">Players connect</span><span className="text-right font-mono">{form.host_port || form.port || selected.default_port}:{form.port || selected.default_port} / {selected.protocol}</span></div>
+                <div className="flex justify-between gap-3"><span className="text-muted-foreground">Node</span><span className="text-right font-medium">{nodes.find((n) => n.id === selectedNodeId)?.name || 'Not selected'}</span></div>
+                <div className="flex justify-between gap-3"><span className="text-muted-foreground">Players connect</span><span className="text-right font-mono">{form.host_port || 'auto'} {'->'} {form.port || selected.default_port} / {selected.protocol}</span></div>
                 <div className="flex justify-between gap-3"><span className="text-muted-foreground">Resources</span><span className="text-right font-medium">{form.cpu_limit} vCPU · {formatMb(Number(form.memory_limit_mb))} · {formatMb(Number(form.disk_limit_mb))}</span></div>
                 <div className="flex justify-between gap-3"><span className="text-muted-foreground">SFTP</span><span className="text-right font-medium">{form.sftp_enabled ? `Port ${form.sftp_port || 'auto'}` : 'Disabled'}</span></div>
                 <div className="rounded-lg border border-border bg-surface/50 px-3 py-2 font-mono text-[10.5px] text-muted-foreground">{form.image || selected.default_image}</div>

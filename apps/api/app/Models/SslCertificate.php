@@ -15,6 +15,8 @@ class SslCertificate extends Model
         'expires_at', 'renewal_status', 'last_checked_at', 'error_message',
     ];
 
+    protected $appends = ['days_remaining'];
+
     protected function casts(): array
     {
         return [
@@ -23,6 +25,15 @@ class SslCertificate extends Model
             'expires_at' => 'datetime',
             'last_checked_at' => 'datetime',
         ];
+    }
+
+    public function getDaysRemainingAttribute(): ?int
+    {
+        if (! $this->expires_at) {
+            return null;
+        }
+
+        return (int) now()->diffInDays($this->expires_at, false);
     }
 
     public function domain(): BelongsTo

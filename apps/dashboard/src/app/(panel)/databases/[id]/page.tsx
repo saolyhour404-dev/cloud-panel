@@ -48,9 +48,19 @@ export default function DatabaseDetailPage() {
   const db = query.data;
   const refresh = () => { void queryClient.invalidateQueries({ queryKey: ['database', id] }); void queryClient.invalidateQueries({ queryKey: ['databases'] }); void queryClient.invalidateQueries({ queryKey: ['overview'] }); };
 
-  React.useEffect(() => {
-    if (db) setSettingsForm({ cpu_limit: String(db.cpu_limit), memory_limit_mb: String(db.memory_limit_mb), storage_limit_mb: String(db.storage_limit_mb), public_exposed: Boolean(db.public_exposed), public_port: db.public_port ? String(db.public_port) : '', backup_schedule: db.backup_schedule || '', backup_retention_days: String(db.backup_retention_days ?? 14) });
-  }, [db?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const openSettings = () => {
+    if (!db) return;
+    setSettingsForm({
+      cpu_limit: String(db.cpu_limit),
+      memory_limit_mb: String(db.memory_limit_mb),
+      storage_limit_mb: String(db.storage_limit_mb),
+      public_exposed: Boolean(db.public_exposed),
+      public_port: db.public_port ? String(db.public_port) : '',
+      backup_schedule: db.backup_schedule || '',
+      backup_retention_days: String(db.backup_retention_days ?? 14),
+    });
+    setSettingsOpen(true);
+  };
 
   const action = useMutation({
     mutationFn: (act: 'start' | 'stop' | 'restart') => databasesApi.action(id, act),
@@ -126,7 +136,7 @@ export default function DatabaseDetailPage() {
           <Button variant="secondary" disabled={action.isPending || db.status === 'provisioning' || db.status === 'running'} onClick={() => action.mutate('start')}><Play /> Start</Button>
           <Button variant="secondary" disabled={action.isPending || db.status === 'provisioning' || db.status !== 'running'} onClick={() => action.mutate('stop')}><Square /> Stop</Button>
           <Button variant="secondary" loading={action.isPending && action.variables === 'restart'} disabled={db.status === 'provisioning'} onClick={() => action.mutate('restart')}><RotateCw /> Restart</Button>
-          <Button variant="secondary" onClick={() => setSettingsOpen(true)} disabled={db.status === 'provisioning'}><Settings2 /> Settings</Button>
+          <Button variant="secondary" onClick={openSettings} disabled={db.status === 'provisioning'}><Settings2 /> Settings</Button>
           <Button variant="destructive-outline" onClick={() => { setRemoveVolume(true); setDeleteOpen(true); }} disabled={db.status === 'provisioning'}><Trash2 /> Delete</Button>
         </div>
       </div>

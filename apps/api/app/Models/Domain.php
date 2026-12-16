@@ -14,12 +14,17 @@ class Domain extends Model
 
     protected $fillable = [
         'project_id', 'host', 'type', 'target_port', 'protocol', 'redirect_to', 'redirect_https', 'ssl_enabled',
-        'path_prefix', 'custom_headers', 'websocket', 'health_path', 'verification_token', 'verified_at',
+        'path_prefix', 'custom_headers', 'websocket', 'basic_auth_enabled', 'basic_auth_users',
+        'rate_limit_avg', 'rate_limit_burst', 'ip_allowlist', 'compression_enabled',
+        'custom_ssl_cert', 'custom_ssl_key',
+        'health_path', 'verification_token', 'verified_at',
         'status', 'dns_mode', 'cloudflare_account_id', 'cloudflare_zone_id', 'cloudflare_zone_name', 'proxied',
         'router_name', 'dns_target', 'error_message', 'last_checked_at',
     ];
 
-    protected $hidden = ['verification_token'];
+    protected $hidden = ['verification_token', 'basic_auth_users', 'custom_ssl_cert', 'custom_ssl_key'];
+
+    protected $appends = ['has_custom_ssl', 'basic_auth_configured'];
 
     protected function casts(): array
     {
@@ -28,11 +33,29 @@ class Domain extends Model
             'redirect_https' => 'boolean',
             'ssl_enabled' => 'boolean',
             'websocket' => 'boolean',
+            'basic_auth_enabled' => 'boolean',
+            'basic_auth_users' => 'encrypted',
+            'rate_limit_avg' => 'integer',
+            'rate_limit_burst' => 'integer',
+            'ip_allowlist' => 'array',
+            'compression_enabled' => 'boolean',
+            'custom_ssl_cert' => 'encrypted',
+            'custom_ssl_key' => 'encrypted',
             'proxied' => 'boolean',
             'custom_headers' => 'array',
             'verified_at' => 'datetime',
             'last_checked_at' => 'datetime',
         ];
+    }
+
+    public function getHasCustomSslAttribute(): bool
+    {
+        return ! empty($this->attributes['custom_ssl_cert']) && ! empty($this->attributes['custom_ssl_key']);
+    }
+
+    public function getBasicAuthConfiguredAttribute(): bool
+    {
+        return ! empty($this->attributes['basic_auth_users']);
     }
 
     public function project(): BelongsTo

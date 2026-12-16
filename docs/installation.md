@@ -45,7 +45,7 @@ Useful installer options (also available as `CP_*` environment variables):
 | `--password PASS` | Administrator password |
 | `--admin-name NAME` | Display name (default `Administrator`) |
 | `--panel-name NAME` | Panel title (default `Cloud Panel`) |
-| `--acme-email EMAIL` | Let's Encrypt contact (defaults to admin email) |
+| `--acme-email EMAIL` | Optional Let's Encrypt contact (defaults to the admin email; reserved example domains are skipped so ACME works without a contact email) |
 | `--public-ip IP` | Public IPv4 (auto-detected by default) |
 | `--cloudflare-token T` | Optional scoped Cloudflare token for wildcard certificates |
 | `--non-interactive` | Read all values from flags/env vars; fail instead of prompting |
@@ -112,7 +112,7 @@ Edit `.env` and set at minimum:
 | `DB_PASSWORD` | Strong password for the panel MySQL user |
 | `DB_ROOT_PASSWORD` | Strong root password for the panel MySQL container |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Initial private admin account (password must meet the 12-character complexity rule) |
-| `ACME_EMAIL` | Let's Encrypt contact address |
+| `ACME_EMAIL` | Optional Let's Encrypt contact address. Leave empty to omit it; never use reserved `@example.com`/`@example.org`/`@example.net` addresses (Let's Encrypt rejects them with `invalidContact`, leaving certificates pending) |
 | `PANEL_PUBLIC_IP` | Public IP used as DNS target suggestion and game server address |
 | `CF_DNS_API_TOKEN` | Optional scoped Cloudflare token (Zone:Read + DNS:Edit) for wildcard DNS-01 certificates |
 | `BACKUP_DISK` | `local` (bind mount `./data/backups`) or `s3` with `BACKUP_S3_*` settings |

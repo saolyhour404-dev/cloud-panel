@@ -129,6 +129,34 @@ class NodeController extends Controller
         return response()->json(['data' => $containers]);
     }
 
+    public function dockerDisk(Node $node): JsonResponse
+    {
+        try {
+            $usage = \App\Services\Agent\AgentClient::for($node)->dockerDiskUsage();
+        } catch (AgentException $e) {
+            return response()->json(['message' => 'Unable to read Docker disk usage: '.$e->getMessage()], 502);
+        }
+
+        return response()->json(['data' => $usage]);
+    }
+
+    public function prune(Request $request, Node $node): JsonResponse
+    {
+        $all = $request->boolean('all', false);
+        try {
+            $result = \App\Services\Agent\AgentClient::for($node)->pruneSystem($all);
+        } catch (AgentException $e) {
+            return response()->json(['message' => 'Docker cleanup failed on this node: '.$e->getMessage()], 502);
+        }
+        $mb = round(((int) ($result['reclaimed_bytes'] ?? 0)) / 1048576, 1);
+        ActivityLogger::log('node.pruned', "Pruned Docker images & cache on {$node->name} ({$mb} MB reclaimed)", $node, $result);
+
+        return response()->json([
+            'data' => $result,
+            'message' => "Cleanup complete on {$node->name}: reclaimed {$mb} MB (".($result['images_deleted'] ?? 0).' images, '.($result['containers_deleted'] ?? 0).' stopped containers removed).',
+        ]);
+    }
+
     protected function validateNode(Request $request, bool $creating): array
     {
         return $request->validate([

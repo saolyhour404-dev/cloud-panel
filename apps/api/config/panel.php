@@ -31,6 +31,11 @@ return [
         'ssl_expiry_days' => (int) env('ALERT_SSL_EXPIRY_DAYS', 14),
     ],
     'cloudflare_api' => env('CLOUDFLARE_API_BASE', 'https://api.cloudflare.com/client/v4'),
+    // Modrinth API (Minecraft plugins, mods and modpacks). A unique User-Agent
+    // header is required by Modrinth; see https://docs.modrinth.com/api/.
+    'modrinth_api_url' => env('MODRINTH_API_URL') ?: 'https://api.modrinth.com/v2',
+    'modrinth_user_agent' => env('MODRINTH_USER_AGENT') ?: 'cloud-panel/1.0.0 (self-hosted Minecraft server panel)',
+    'modrinth_download_hosts' => array_values(array_filter(array_map('trim', explode(',', (string) (env('MODRINTH_DOWNLOAD_HOSTS') ?: 'cdn.modrinth.com,cdn-raw.modrinth.com'))))),
     'traefik' => [
         'cert_resolver' => env('TRAEFIK_CERT_RESOLVER', 'letsencrypt'),
         'dns_challenge_resolver' => env('TRAEFIK_DNS_CHALLENGE_RESOLVER', 'cloudflare'),

@@ -5,11 +5,11 @@ import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import {
-  CheckCircle2, Cloud, CloudCog, ExternalLink, Globe2, Info, MoreHorizontal, Plus, RefreshCw, Search,
-  Settings2, ShieldCheck, Trash2, Wand2,
+  AlertTriangle, CheckCircle2, Cloud, CloudCog, ExternalLink, Globe2, Info, Lock, MoreHorizontal, Pause, Play, Plus, RefreshCw, Search,
+  Settings2, ShieldAlert, ShieldCheck, Trash2, Wand2,
 } from 'lucide-react';
 import { cn, formatDate, getErrorMessage, relativeTime } from '@cloud-panel/shared';
-import type { CloudflareAccount, CloudflareZone, Domain, Project } from '@cloud-panel/types';
+import type { CloudflareAccount, CloudflareZone, Domain, LiveSslCheck, Project } from '@cloud-panel/types';
 import { ApiError, cloudflareApi, domainsApi, projectsApi } from '@/lib/api';
 import { useAuth } from '@/components/providers';
 import { PageHeader, EmptyState, ErrorState, TableSkeleton, ConfirmDialog, CopyButton } from '@/components/shared';
@@ -31,6 +31,11 @@ export default function DomainsPage() {
   const [editDomain, setEditDomain] = React.useState<DomainWithExtra | null>(null);
   const [pendingEditId, setPendingEditId] = React.useState('');
   const [instructionsDomain, setInstructionsDomain] = React.useState<DomainWithExtra | null>(null);
+  const [sslDialogDomain, setSslDialogDomain] = React.useState<DomainWithExtra | null>(null);
+  const [liveSslResult, setLiveSslResult] = React.useState<LiveSslCheck | null>(null);
+  const [customSslOpen, setCustomSslOpen] = React.useState(false);
+  const [customCertPem, setCustomCertPem] = React.useState('');
+  const [customKeyPem, setCustomKeyPem] = React.useState('');
   const [deleteDomain, setDeleteDomain] = React.useState<DomainWithExtra | null>(null);
 
   const domainsQuery = useQuery({ queryKey: ['domains'], queryFn: () => domainsApi.list() });
@@ -54,22 +59,17 @@ export default function DomainsPage() {
     const project = params.get('project') || '';
     const host = params.get('host') || '';
     const edit = params.get('edit') || '';
+    /* eslint-disable react-hooks/set-state-in-effect -- URL query params are read once after hydration */
     if (project || host) {
       setInitialProjectId(project);
       setInitialHost(host);
       setAddOpen(true);
     }
     if (edit) setPendingEditId(edit);
+    /* eslint-enable react-hooks/set-state-in-effect */
   }, []);
 
-  React.useEffect(() => {
-    if (!pendingEditId || domains.length === 0) return;
-    const found = domains.find((d) => d.id === pendingEditId);
-    if (found) {
-      setEditDomain(found);
-      setPendingEditId('');
-    }
-  }, [pendingEditId, domains]);
+  const resolvedEditDomain = editDomain ?? (pendingEditId ? domains.find((d) => d.id === pendingEditId) ?? null : null);
 
   // Poll certificate status in the background while Let's Encrypt issuance is pending.
   React.useEffect(() => {
@@ -92,19 +92,91 @@ export default function DomainsPage() {
     onSuccess: (res) => { toast(res.message, { duration: 6000 }); refresh(); },
     onError: (error) => toast.error(error instanceof ApiError ? Object.values(error.errors)[0]?.[0] || error.message : getErrorMessage(error)),
   });
+  const issueSslMutation = useMutation({
+    mutationFn: (domain: DomainWithExtra) => domainsApi.issueSsl(domain.id),
+    onSuccess: (res) => {
+      toast.success('SSL certificate requested', { description: res.message, duration: 6000 });
+      if (res.data.domain) setSslDialogDomain(res.data.domain as DomainWithExtra);
+      setLiveSslResult(res.data.live_ssl ?? null);
+      refresh();
+    },
+    onError: (error) => toast.error(error instanceof ApiError ? Object.values(error.errors)[0]?.[0] || error.message : getErrorMessage(error)),
+  });
+  const verifySslMutation = useMutation({
+    mutationFn: (domain: DomainWithExtra) => domainsApi.verifySsl(domain.id),
+    onSuccess: (res) => {
+      if (res.data.live_ssl?.valid) {
+        toast.success('SSL verified', { description: res.message, duration: 6000 });
+      } else {
+        toast.info('SSL verification check', { description: res.message, duration: 6000 });
+      }
+      if (res.data.domain) setSslDialogDomain(res.data.domain as DomainWithExtra);
+      setLiveSslResult(res.data.live_ssl ?? null);
+      refresh();
+    },
+    onError: (error) => toast.error(error instanceof ApiError ? Object.values(error.errors)[0]?.[0] || error.message : getErrorMessage(error)),
+  });
+  const toggleMutation = useMutation({
+    mutationFn: ({ domain, enabled }: { domain: DomainWithExtra; enabled: boolean }) => domainsApi.toggle(domain.id, enabled),
+    onSuccess: (res) => { toast.success(res.message); refresh(); },
+    onError: (error) => toast.error(errorText(error)),
+  });
+  const wwwRedirectMutation = useMutation({
+    mutationFn: (domain: DomainWithExtra) => domainsApi.createWwwRedirect(domain.id),
+    onSuccess: (res) => { toast.success('Redirect created', { description: res.message }); refresh(); },
+    onError: (error) => toast.error(errorText(error)),
+  });
+  const customSslMutation = useMutation({
+    mutationFn: ({ domain, clear }: { domain: DomainWithExtra; clear?: boolean }) =>
+      domainsApi.saveCustomSsl(domain.id, clear ? { clear: true } : { certificate: customCertPem, private_key: customKeyPem }),
+    onSuccess: (res) => {
+      toast.success(res.message);
+      setSslDialogDomain(res.data as DomainWithExtra);
+      setCustomSslOpen(false);
+      setCustomCertPem('');
+      setCustomKeyPem('');
+      refresh();
+    },
+    onError: (error) => toast.error(errorText(error)),
+  });
   const deleteMutation = useMutation({
     mutationFn: (domain: DomainWithExtra) => domainsApi.remove(domain.id),
     onSuccess: () => { toast.success('Domain removed'); setDeleteDomain(null); refresh(); },
     onError: (error) => toast.error(getErrorMessage(error)),
   });
 
+  const activeSslCount = domains.filter((d) => d.certificate?.status === 'active').length;
+  const pendingSslCount = domains.filter((d) => d.ssl_enabled && !d.is_internal && (!d.certificate || ['pending', 'issuing', 'expiring', 'expired'].includes(d.certificate.status))).length;
+  const verifiedCount = domains.filter((d) => Boolean(d.verified_at)).length;
+
   return (
     <div className="space-y-5">
       <PageHeader
         title="Domains & DNS"
-        description="Route domains to your projects through Traefik, verify ownership, manage Cloudflare DNS with scoped tokens and track real certificate status."
+        description="Route domains to your projects through Traefik, issue and verify SSL certificates, manage Cloudflare DNS and control vhost routing."
         actions={<Button onClick={() => setAddOpen(true)}><Plus /> Add domain</Button>}
       />
+
+      {domains.length > 0 ? (
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="rounded-xl border border-border bg-card px-4 py-3">
+            <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Total domains</p>
+            <p className="mt-1 text-xl font-semibold">{domains.length}</p>
+          </div>
+          <div className="rounded-xl border border-border bg-card px-4 py-3">
+            <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Verified routes</p>
+            <p className="mt-1 text-xl font-semibold text-success">{verifiedCount}</p>
+          </div>
+          <div className="rounded-xl border border-border bg-card px-4 py-3">
+            <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Active SSL certs</p>
+            <p className="mt-1 text-xl font-semibold text-primary">{activeSslCount}</p>
+          </div>
+          <div className="rounded-xl border border-border bg-card px-4 py-3">
+            <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Pending / renewing SSL</p>
+            <p className="mt-1 text-xl font-semibold text-warning">{pendingSslCount}</p>
+          </div>
+        </div>
+      ) : null}
 
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <Tabs value={tab} onValueChange={setTab}>
@@ -132,7 +204,15 @@ export default function DomainsPage() {
                     <TD className="pl-5">
                       <div className="flex items-center gap-2.5">
                         <span className={cn('flex size-8 shrink-0 items-center justify-center rounded-lg border', domain.verified_at ? 'border-success/20 bg-success/10 text-success' : 'border-border bg-surface-2 text-muted-foreground')}><Globe2 className="size-4" /></span>
-                        <div><p className="font-mono text-[13px] font-medium">{domain.host}</p><p className="text-[11px] text-muted-foreground">:{domain.target_port} · {domain.type}{domain.path_prefix ? ` · ${domain.path_prefix}` : ''}</p></div>
+                        <div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="font-mono text-[13px] font-medium">{domain.host}</p>
+                            {domain.basic_auth_enabled ? <Badge variant="warning" className="px-1.5 py-0 text-[10px]">Auth</Badge> : null}
+                            {domain.rate_limit_avg ? <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">{domain.rate_limit_avg}/s</Badge> : null}
+                            {domain.has_custom_ssl ? <Badge variant="purple" className="px-1.5 py-0 text-[10px]">Custom SSL</Badge> : null}
+                          </div>
+                          <p className="text-[11px] text-muted-foreground">:{domain.target_port} · {domain.type}{domain.path_prefix ? ` · ${domain.path_prefix}` : ''}</p>
+                        </div>
                       </div>
                     </TD>
                     <TD><Link href={`/projects/${domain.project_id}`} className="text-[13px] font-medium hover:text-primary">{domain.project?.name || 'Unknown project'}</Link><p className="text-[11px] text-muted-foreground">{domain.websocket ? 'WebSocket enabled' : 'HTTP only'}{domain.redirect_to ? ` · redirects → ${domain.redirect_to}` : ''}</p></TD>
@@ -143,19 +223,48 @@ export default function DomainsPage() {
                       {domain.certificate?.expires_at ? <p className="mt-1 text-[11px] text-muted-foreground">{domain.certificate.issuer ? `${domain.certificate.issuer} · ` : ''}expires {formatDate(domain.certificate.expires_at, false)}</p> : domain.is_internal ? <p className="mt-1 text-[11px] text-muted-foreground">Development host · no ACME</p> : null}
                     </TD>
                     <TD className="pr-5 text-right">
-                      <DropdownMenu>
-                        <DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label={`Actions for ${domain.host}`}><MoreHorizontal /></Button></DropdownMenuTrigger>
-                        <DropdownMenuContent align="end" className="w-[230px]">
-                          <DropdownMenuLabel>{domain.host}</DropdownMenuLabel>
-                          {!domain.verified_at ? <DropdownMenuItem disabled={verifyMutation.isPending} onSelect={() => setInstructionsDomain(domain)}><Info /> DNS setup &amp; verify</DropdownMenuItem> : <DropdownMenuItem disabled={verifyMutation.isPending} onSelect={() => verifyMutation.mutate(domain)}><CheckCircle2 /> Re-verify domain</DropdownMenuItem>}
-                          <DropdownMenuItem onSelect={() => setInstructionsDomain(domain)}><Wand2 /> DNS instructions</DropdownMenuItem>
-                          <DropdownMenuItem onSelect={() => setEditDomain(domain)}><Settings2 /> Edit vhost &amp; HTTPS</DropdownMenuItem>
-                          <DropdownMenuItem disabled={sslMutation.isPending || !domain.ssl_enabled} onSelect={() => sslMutation.mutate(domain)}><ShieldCheck /> Check certificate status</DropdownMenuItem>
-                          {domain.verified_at ? <DropdownMenuItem asChild><a href={`${domain.ssl_enabled && !domain.is_internal ? 'https' : 'http'}://${domain.host.replace(/^\*\./, 'www.')}`} target="_blank" rel="noreferrer"><ExternalLink /> Open site</a></DropdownMenuItem> : null}
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem destructive onSelect={() => setDeleteDomain(domain)}><Trash2 /> Remove domain</DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
+                      <div className="flex items-center justify-end gap-1">
+                        {!domain.is_internal ? (
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            onClick={() => {
+                              setLiveSslResult(null);
+                              setSslDialogDomain(domain);
+                            }}
+                          >
+                            <Lock className="size-3" /> SSL
+                          </Button>
+                        ) : null}
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label={`Actions for ${domain.host}`}><MoreHorizontal /></Button></DropdownMenuTrigger>
+                          <DropdownMenuContent align="end" className="w-[240px]">
+                            <DropdownMenuLabel>{domain.host}</DropdownMenuLabel>
+                            {!domain.verified_at ? <DropdownMenuItem disabled={verifyMutation.isPending} onSelect={() => setInstructionsDomain(domain)}><Info /> DNS setup &amp; verify</DropdownMenuItem> : <DropdownMenuItem disabled={verifyMutation.isPending} onSelect={() => verifyMutation.mutate(domain)}><CheckCircle2 /> Re-verify domain</DropdownMenuItem>}
+                            <DropdownMenuItem onSelect={() => setInstructionsDomain(domain)}><Wand2 /> DNS instructions</DropdownMenuItem>
+                            <DropdownMenuItem onSelect={() => setEditDomain(domain)}><Settings2 /> Edit vhost &amp; HTTPS</DropdownMenuItem>
+                            {!domain.host.startsWith('*.') && !domain.redirect_to ? (
+                              <DropdownMenuItem disabled={wwwRedirectMutation.isPending} onSelect={() => wwwRedirectMutation.mutate(domain)}>
+                                <Globe2 /> {domain.host.startsWith('www.') ? `Redirect apex → ${domain.host}` : `Redirect www.${domain.host}`}
+                              </DropdownMenuItem>
+                            ) : null}
+                            {!domain.is_internal ? (
+                              <>
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem disabled={issueSslMutation.isPending} onSelect={() => { setLiveSslResult(null); setSslDialogDomain(domain); issueSslMutation.mutate(domain); }}><Lock /> Issue / renew SSL cert</DropdownMenuItem>
+                                <DropdownMenuItem disabled={verifySslMutation.isPending || !domain.ssl_enabled} onSelect={() => { setLiveSslResult(null); setSslDialogDomain(domain); verifySslMutation.mutate(domain); }}><ShieldCheck /> Verify SSL (Live TLS)</DropdownMenuItem>
+                              </>
+                            ) : null}
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem disabled={toggleMutation.isPending} onSelect={() => toggleMutation.mutate({ domain, enabled: domain.status === 'disabled' })}>
+                              {domain.status === 'disabled' ? <><Play /> Resume routing</> : <><Pause /> Pause routing</>}
+                            </DropdownMenuItem>
+                            {domain.verified_at && domain.status !== 'disabled' ? <DropdownMenuItem asChild><a href={`${domain.ssl_enabled && !domain.is_internal ? 'https' : 'http'}://${domain.host.replace(/^\*\./, 'www.')}`} target="_blank" rel="noreferrer"><ExternalLink /> Open site</a></DropdownMenuItem> : null}
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem destructive onSelect={() => setDeleteDomain(domain)}><Trash2 /> Remove domain</DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </div>
                     </TD>
                   </TR>
                 ))}
@@ -186,11 +295,12 @@ export default function DomainsPage() {
       />
 
       <EditDomainDialog
-        open={Boolean(editDomain)}
-        onOpenChange={(open) => { if (!open) setEditDomain(null); }}
-        domain={editDomain}
+        open={Boolean(resolvedEditDomain)}
+        onOpenChange={(open) => { if (!open) { setEditDomain(null); setPendingEditId(''); } }}
+        domain={resolvedEditDomain}
         onUpdated={(_domain, message) => {
           setEditDomain(null);
+          setPendingEditId('');
           refresh();
           toast.success('VHost updated', { description: message });
         }}
@@ -257,18 +367,155 @@ export default function DomainsPage() {
         </DialogContent>
       </Dialog>
 
+      {/* SSL Certificate & Live TLS Verification dialog */}
+      <Dialog open={Boolean(sslDialogDomain)} onOpenChange={(open) => { if (!open) { setSslDialogDomain(null); setLiveSslResult(null); } }}>
+        <DialogContent size="lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2"><Lock className="size-4 text-primary" /> SSL Certificate &amp; Verification</DialogTitle>
+            <DialogDescription>{sslDialogDomain?.host} · Issue Let&apos;s Encrypt certificates and run a live TLS handshake verification on port 443.</DialogDescription>
+          </DialogHeader>
+          <DialogBody className="space-y-4">
+            {sslDialogDomain ? (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface-2/40 p-4">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-sm font-medium">{sslDialogDomain.host}</span>
+                      {certBadge(sslDialogDomain)}
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      {sslDialogDomain.certificate?.issuer ? `Issuer: ${sslDialogDomain.certificate.issuer}` : 'No certificate issued yet'}
+                      {sslDialogDomain.certificate?.expires_at ? ` · Expires ${formatDate(sslDialogDomain.certificate.expires_at, false)} (${sslDialogDomain.certificate.days_remaining ?? '—'} days left)` : ''}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button size="sm" loading={issueSslMutation.isPending} onClick={() => issueSslMutation.mutate(sslDialogDomain)}>
+                      <Lock /> {sslDialogDomain.certificate?.status === 'active' ? 'Renew / Sync Cert' : 'Issue SSL Cert'}
+                    </Button>
+                    <Button size="sm" variant="secondary" disabled={!sslDialogDomain.ssl_enabled} loading={verifySslMutation.isPending} onClick={() => verifySslMutation.mutate(sslDialogDomain)}>
+                      <ShieldCheck /> Verify SSL
+                    </Button>
+                  </div>
+                </div>
+
+                {sslDialogDomain.certificate?.error_message ? (
+                  <div className="flex items-start gap-2.5 rounded-xl border border-danger/25 bg-danger/[0.06] px-4 py-3 text-xs leading-relaxed text-danger">
+                    <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+                    <span>{sslDialogDomain.certificate.error_message}</span>
+                  </div>
+                ) : null}
+
+                {liveSslResult ? (
+                  <div className={cn('space-y-3 rounded-xl border p-4', liveSslResult.valid ? 'border-success/30 bg-success/[0.04]' : 'border-warning/30 bg-warning/[0.04]')}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="flex items-center gap-2 text-[13px] font-semibold">
+                        {liveSslResult.valid ? <ShieldCheck className="size-4 text-success" /> : <ShieldAlert className="size-4 text-warning" />}
+                        Live TLS Verification ({liveSslResult.host || sslDialogDomain.host}:443)
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        <StatusBadge label={liveSslResult.reachable ? 'Port 443 open' : 'Port 443 unreachable'} tone={liveSslResult.reachable ? 'success' : 'danger'} />
+                        {liveSslResult.reachable ? <StatusBadge label={liveSslResult.valid ? (liveSslResult.trusted ? 'Trusted CA' : 'Valid cert') : liveSslResult.self_signed ? 'Self-signed / Default' : 'Invalid'} tone={liveSslResult.valid ? 'success' : 'warning'} /> : null}
+                        {liveSslResult.http_redirects_to_https !== null ? (
+                          <StatusBadge label={liveSslResult.http_redirects_to_https ? 'HTTP → HTTPS redirect' : 'No HTTP→HTTPS redirect'} tone={liveSslResult.http_redirects_to_https ? 'info' : 'neutral'} />
+                        ) : null}
+                      </div>
+                    </div>
+
+                    {liveSslResult.error ? (
+                      <p className="text-xs leading-relaxed text-danger">{liveSslResult.error}</p>
+                    ) : null}
+
+                    {liveSslResult.reachable ? (
+                      <div className="grid gap-2.5 text-xs sm:grid-cols-2">
+                        <div className="rounded-lg border border-border/70 bg-card/60 px-3 py-2">
+                          <span className="text-muted-foreground">Issuer</span>
+                          <p className="mt-0.5 font-medium">{liveSslResult.issuer || '—'}</p>
+                        </div>
+                        <div className="rounded-lg border border-border/70 bg-card/60 px-3 py-2">
+                          <span className="text-muted-foreground">Protocol / Hostname match</span>
+                          <p className="mt-0.5 font-mono">{liveSslResult.protocol || 'TLS'} · {liveSslResult.hostname_matches ? 'Matched' : 'Mismatch'}</p>
+                        </div>
+                        <div className="rounded-lg border border-border/70 bg-card/60 px-3 py-2">
+                          <span className="text-muted-foreground">Valid from</span>
+                          <p className="mt-0.5 font-mono">{liveSslResult.valid_from ? formatDate(liveSslResult.valid_from, false) : '—'}</p>
+                        </div>
+                        <div className="rounded-lg border border-border/70 bg-card/60 px-3 py-2">
+                          <span className="text-muted-foreground">Expires</span>
+                          <p className="mt-0.5 font-mono">{liveSslResult.valid_to ? `${formatDate(liveSslResult.valid_to, false)} (${liveSslResult.days_remaining ?? '—'}d)` : '—'}</p>
+                        </div>
+                        {liveSslResult.sans && liveSslResult.sans.length > 0 ? (
+                          <div className="rounded-lg border border-border/70 bg-card/60 px-3 py-2 sm:col-span-2">
+                            <span className="text-muted-foreground">Subject Alternative Names (SANs)</span>
+                            <p className="mt-0.5 break-all font-mono">{liveSslResult.sans.join(', ')}</p>
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-dashed border-border p-4 text-center text-xs text-muted-foreground">
+                    Click <span className="font-medium text-foreground">Verify SSL</span> to run a live TLS handshake against <span className="font-mono">{sslDialogDomain.host}:443</span> and inspect the active certificate, SANs, expiry, and HTTP→HTTPS redirect.
+                  </div>
+                )}
+
+                <div className="rounded-xl border border-border bg-surface/50 p-3.5 text-xs leading-relaxed text-muted-foreground">
+                  <p className="font-medium text-foreground">Certificate details (Traefik ACME)</p>
+                  <p className="mt-1">
+                    Status: <span className="font-mono text-foreground">{sslDialogDomain.certificate?.status || 'not requested'}</span>
+                    {' · '}Renewal: <span className="font-mono text-foreground">{sslDialogDomain.certificate?.renewal_status || 'idle'}</span>
+                    {sslDialogDomain.certificate?.last_checked_at ? ` · Checked ${relativeTime(sslDialogDomain.certificate.last_checked_at)}` : ''}
+                  </p>
+                  {sslDialogDomain.certificate?.domains?.length ? (
+                    <p className="mt-1">Covered hosts: <span className="font-mono">{sslDialogDomain.certificate.domains.join(', ')}</span></p>
+                  ) : null}
+                </div>
+
+                {/* Custom SSL / Cloudflare Origin Certificate */}
+                <div className="space-y-3 rounded-xl border border-border bg-surface/40 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-[13px] font-medium">Custom SSL / Cloudflare Origin Certificate</p>
+                      <p className="text-xs text-muted-foreground">{sslDialogDomain.has_custom_ssl ? 'A custom PEM certificate & private key are stored encrypted for this domain.' : 'Optional. Paste a custom X.509 PEM certificate and private key (e.g. Cloudflare Origin CA).'}</p>
+                    </div>
+                    <div className="flex gap-1.5">
+                      {sslDialogDomain.has_custom_ssl ? (
+                        <Button size="xs" variant="ghost" className="text-danger hover:text-danger" loading={customSslMutation.isPending} onClick={() => customSslMutation.mutate({ domain: sslDialogDomain, clear: true })}>Remove custom cert</Button>
+                      ) : null}
+                      <Button size="xs" variant="secondary" onClick={() => setCustomSslOpen((v) => !v)}>{customSslOpen ? 'Hide' : sslDialogDomain.has_custom_ssl ? 'Replace cert' : 'Upload custom cert'}</Button>
+                    </div>
+                  </div>
+                  {customSslOpen ? (
+                    <div className="space-y-3 border-t border-border pt-3">
+                      <Field label="Certificate PEM (-----BEGIN CERTIFICATE-----)" htmlFor="custom-cert-pem">
+                        <Textarea id="custom-cert-pem" rows={4} className="font-mono text-[11.5px]" placeholder="-----BEGIN CERTIFICATE-----&#10;...&#10;-----END CERTIFICATE-----" value={customCertPem} onChange={(e) => setCustomCertPem(e.target.value)} />
+                      </Field>
+                      <Field label="Private Key PEM (-----BEGIN PRIVATE KEY-----)" htmlFor="custom-key-pem">
+                        <Textarea id="custom-key-pem" rows={4} className="font-mono text-[11.5px]" placeholder="-----BEGIN PRIVATE KEY-----&#10;...&#10;-----END PRIVATE KEY-----" value={customKeyPem} onChange={(e) => setCustomKeyPem(e.target.value)} />
+                      </Field>
+                      <div className="flex justify-end">
+                        <Button size="sm" loading={customSslMutation.isPending} disabled={!customCertPem.trim() || !customKeyPem.trim()} onClick={() => customSslMutation.mutate({ domain: sslDialogDomain })}><Lock /> Validate &amp; save certificate</Button>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              </>
+            ) : null}
+          </DialogBody>
+          <DialogFooter>
+            <Button variant="secondary" onClick={() => { setSslDialogDomain(null); setLiveSslResult(null); }}>Close</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <ConfirmDialog open={Boolean(deleteDomain)} onOpenChange={(open) => !open && setDeleteDomain(null)} title={`Remove ${deleteDomain?.host}?`} description="Traefik routing is removed without downtime for other domains. Cloudflare routing and verification records created by the panel are deleted from the zone." confirmLabel="Remove domain" loading={deleteMutation.isPending} onConfirm={() => deleteDomain && deleteMutation.mutate(deleteDomain)} />
     </div>
   );
 }
 
 function CloudflarePanel({ accounts, loading, onChanged }: { accounts: CloudflareAccount[]; loading: boolean; onChanged: () => void }) {
-  const [selectedAccount, setSelectedAccount] = React.useState<string>('');
-  const [zones, setZones] = React.useState<CloudflareZone[]>([]);
-  const [zonesLoading, setZonesLoading] = React.useState(false);
-  const [selectedZone, setSelectedZone] = React.useState('');
-  const [records, setRecords] = React.useState<Array<Record<string, unknown>>>([]);
-  const [recordsLoading, setRecordsLoading] = React.useState(false);
+  const [selectedAccountId, setSelectedAccount] = React.useState<string>('');
+  const selectedAccount = accounts.some((a) => a.id === selectedAccountId) ? selectedAccountId : (accounts[0]?.id || '');
+  const [selectedZoneId, setSelectedZone] = React.useState('');
   const [recordDialog, setRecordDialog] = React.useState<{ open: boolean; editing?: Record<string, unknown> }>({ open: false });
   const [recordForm, setRecordForm] = React.useState({ type: 'A', name: '@', content: '', ttl: '1', proxied: false });
   const [saving, setSaving] = React.useState(false);
@@ -276,25 +523,24 @@ function CloudflarePanel({ accounts, loading, onChanged }: { accounts: Cloudflar
   const [accountForm, setAccountForm] = React.useState({ name: '', account_email: '', api_token: '' });
   const [accountSaving, setAccountSaving] = React.useState(false);
 
-  React.useEffect(() => {
-    if (!selectedAccount && accounts.length > 0) setSelectedAccount(accounts[0].id);
-  }, [accounts, selectedAccount]);
+  const zonesQuery = useQuery({
+    queryKey: ['cloudflare-zones', selectedAccount],
+    queryFn: () => cloudflareApi.zones(selectedAccount),
+    enabled: Boolean(selectedAccount),
+    staleTime: 30_000,
+  });
+  const zones = (zonesQuery.data ?? []) as CloudflareZone[];
+  const zonesLoading = zonesQuery.isLoading || zonesQuery.isFetching;
+  const selectedZone = zones.some((z) => z.id === selectedZoneId) ? selectedZoneId : (zones[0]?.id || '');
 
-  const loadZones = React.useCallback(async (accountId: string) => {
-    if (!accountId) return;
-    setZonesLoading(true); setZones([]); setSelectedZone(''); setRecords([]);
-    try { const z = await cloudflareApi.zones(accountId); setZones(z); if (z[0]) { setSelectedZone(z[0].id); } } catch (error) { toast.error(error instanceof ApiError ? Object.values(error.errors)[0]?.[0] || error.message : getErrorMessage(error)); } finally { setZonesLoading(false); }
-  }, []);
-
-  React.useEffect(() => { if (selectedAccount) void loadZones(selectedAccount); }, [selectedAccount, loadZones]);
-
-  const loadRecords = React.useCallback(async () => {
-    if (!selectedAccount || !selectedZone) return;
-    setRecordsLoading(true);
-    try { setRecords((await cloudflareApi.records(selectedAccount, selectedZone)) as Array<Record<string, unknown>>); } catch (error) { toast.error(error instanceof ApiError ? Object.values(error.errors)[0]?.[0] || error.message : getErrorMessage(error)); } finally { setRecordsLoading(false); }
-  }, [selectedAccount, selectedZone]);
-
-  React.useEffect(() => { if (selectedZone) void loadRecords(); }, [selectedZone, loadRecords]);
+  const recordsQuery = useQuery({
+    queryKey: ['cloudflare-records', selectedAccount, selectedZone],
+    queryFn: () => cloudflareApi.records(selectedAccount, selectedZone),
+    enabled: Boolean(selectedAccount && selectedZone),
+    staleTime: 15_000,
+  });
+  const records = (recordsQuery.data ?? []) as Array<Record<string, unknown>>;
+  const recordsLoading = recordsQuery.isLoading || recordsQuery.isFetching;
 
   const connectAccount = async () => {
     if (!accountForm.name.trim() || accountForm.api_token.length < 20) { toast.error('Enter a name and a scoped Cloudflare API token'); return; }
@@ -315,12 +561,13 @@ function CloudflarePanel({ accounts, loading, onChanged }: { accounts: Cloudflar
       if (recordDialog.editing) await cloudflareApi.updateRecord(String(recordDialog.editing.id), payload);
       else await cloudflareApi.createRecord(selectedAccount, { zone_id: selectedZone, ...payload });
       toast.success(recordDialog.editing ? 'DNS record updated' : 'DNS record created');
-      setRecordDialog({ open: false }); await loadRecords();
+      setRecordDialog({ open: false });
+      await recordsQuery.refetch();
     } catch (error) { toast.error(error instanceof ApiError ? Object.values(error.errors)[0]?.[0] || error.message : getErrorMessage(error)); } finally { setSaving(false); }
   };
 
   const deleteRecord = async (record: Record<string, unknown>) => {
-    try { await cloudflareApi.deleteRecord(String(record.id)); toast.success('DNS record deleted'); await loadRecords(); } catch (error) { toast.error(getErrorMessage(error)); }
+    try { await cloudflareApi.deleteRecord(String(record.id)); toast.success('DNS record deleted'); await recordsQuery.refetch(); } catch (error) { toast.error(getErrorMessage(error)); }
   };
 
   if (loading) return <Card><div className="space-y-3 p-5"><TableSkeleton rows={4} cols={4} /></div></Card>;
@@ -361,7 +608,7 @@ function CloudflarePanel({ accounts, loading, onChanged }: { accounts: Cloudflar
               <Field label="Zone" htmlFor="cf-zone"><NativeSelect id="cf-zone" value={selectedZone} onChange={(e) => setSelectedZone(e.target.value)} disabled={zonesLoading || zones.length === 0}><option value="">{zonesLoading ? 'Loading zones…' : zones.length === 0 ? 'No zones available' : 'Select zone…'}</option>{zones.map((z) => <option key={z.id} value={z.id}>{z.name} · {z.status}</option>)}</NativeSelect></Field>
             </div>
             <div className="flex gap-2">
-              <Button variant="secondary" size="sm" disabled={!selectedAccount} onClick={() => void loadZones(selectedAccount)}><RefreshCw className={zonesLoading ? 'animate-spin' : ''} /> Reload zones</Button>
+              <Button variant="secondary" size="sm" disabled={!selectedAccount} onClick={() => void zonesQuery.refetch()}><RefreshCw className={zonesLoading ? 'animate-spin' : ''} /> Reload zones</Button>
               <Button size="sm" disabled={!selectedZone} onClick={() => { setRecordForm({ type: 'A', name: '@', content: '', ttl: '1', proxied: false }); setRecordDialog({ open: true }); }}><Plus /> Add record</Button>
             </div>
           </CardHeader>

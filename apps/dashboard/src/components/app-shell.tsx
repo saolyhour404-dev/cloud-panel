@@ -168,9 +168,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const { user, loading, logout } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const queryClient = useQueryClient();
-  const [mobileOpen, setMobileOpen] = React.useState(false);
-  const [paletteOpen, setPaletteOpen] = React.useState(false);
-  const [paletteQuery, setPaletteQuery] = React.useState('');
+  const [shellState, setShellState] = React.useState({ path: pathname, mobileOpen: false, paletteOpen: false, paletteQuery: '' });
+  const atCurrentPath = shellState.path === pathname;
+  const mobileOpen = atCurrentPath && shellState.mobileOpen;
+  const paletteOpen = atCurrentPath && shellState.paletteOpen;
+  const paletteQuery = atCurrentPath ? shellState.paletteQuery : '';
+  const setMobileOpen = (open: boolean) => setShellState((state) => ({ ...state, path: pathname, mobileOpen: open }));
+  const setPaletteOpen = (open: boolean) => setShellState((state) => ({ ...state, path: pathname, paletteOpen: open }));
+  const setPaletteQuery = (value: string) => setShellState((state) => ({ ...state, path: pathname, paletteQuery: value }));
 
   React.useEffect(() => {
     if (loading) return;
@@ -178,21 +183,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, [loading, user, router]);
 
   React.useEffect(() => {
-    setMobileOpen(false);
-    setPaletteOpen(false);
-  }, [pathname]);
-
-  React.useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
-        setPaletteOpen(true);
+        setShellState((state) => ({ ...state, path: pathname, paletteOpen: true }));
       }
-      if (event.key === 'Escape') setPaletteOpen(false);
+      if (event.key === 'Escape') setShellState((state) => ({ ...state, paletteOpen: false }));
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, []);
+  }, [pathname]);
 
   const overview = useQuery({ queryKey: ['overview'], queryFn: overviewApi.overview, enabled: Boolean(user), refetchInterval: 30_000 });
 

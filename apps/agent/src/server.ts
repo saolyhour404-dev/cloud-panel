@@ -6,12 +6,13 @@ import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { WebSocketServer } from 'ws';
 import { z, ZodError } from 'zod';
-import { bodyDigest, verifyDigest, verifyRequest } from './auth.js';
+import { MAX_CLOCK_SKEW_SECONDS, bodyDigest, verifyDigest, verifyRequest } from './auth.js';
 import { BackupService } from './backups.js';
 import type { AgentConfig } from './config.js';
 import { DockerService, IMAGE_PATTERN, NAME_PATTERN, type RunContainerSpec } from './docker.js';
 import { HttpError, NotFoundError, ValidationError, errorMessage } from './errors.js';
 import { FileService } from './files.js';
+import { FirewallService } from './firewall.js';
 import { MetricsCollector } from './metrics.js';
 import { TerminalSession, type TerminalMode } from './terminal.js';
 
@@ -46,7 +47,11 @@ const runContainerSchema = z.object({
   memoryLimitMb: z.number().int().min(0).max(1_048_576).nullable().optional(),
   storageLimitMb: z.number().int().min(0).max(100_000_000).nullable().optional(),
   ports: z.array(portSchema).max(100).optional(),
-  network: z.string().nullable().optional(),
+  network: z
+    .string()
+    .refine((v) => !['host', 'default'].includes(v.toLowerCase()) && !v.toLowerCase().startsWith('container:'), 'Host/container network modes are not allowed')
+    .nullable()
+    .optional(),
   networkAliases: z.array(z.string().max(128)).max(50).optional(),
   restartPolicy: z.enum(['no', 'always', 'unless-stopped', 'on-failure']).optional(),
   healthcheck: z
@@ -109,6 +114,7 @@ export type AppDependencies = {
   metrics?: MetricsCollector;
   fileService?: FileService;
   backupService?: BackupService;
+  firewallService?: FirewallService;
 };
 
 export function createApp(deps: AppDependencies) {
@@ -116,6 +122,7 @@ export function createApp(deps: AppDependencies) {
   const dockerService = deps.dockerService ?? new DockerService(config);
   const fileService = deps.fileService ?? new FileService(dockerService);
   const backupService = deps.backupService ?? new BackupService(dockerService);
+  const firewallService = deps.firewallService ?? new FirewallService(dockerService);
   const metrics = deps.metrics ?? new MetricsCollector(config.hostRoot);
   const app = express();
   app.disable('x-powered-by');
@@ -125,11 +132,44 @@ export function createApp(deps: AppDependencies) {
   fs.mkdirSync(tmpDir, { recursive: true });
   fs.mkdirSync(path.join(config.stateDir, 'compose'), { recursive: true });
 
+  // Reject obviously unauthenticated /v1 requests before any body parser or
+  // upload temp file runs. The full HMAC is still verified by requireSignature
+  // after the raw body digest is available.
+  app.use((req, res, next) => {
+    if (!req.path.startsWith('/v1')) {
+      next();
+      return;
+    }
+    const rawTimestamp = req.headers['x-agent-timestamp'];
+    const rawSignature = req.headers['x-agent-signature'];
+    const timestamp = Array.isArray(rawTimestamp) ? rawTimestamp[0] : rawTimestamp;
+    const signature = Array.isArray(rawSignature) ? rawSignature[0] : rawSignature;
+    if (!timestamp || !signature || !/^\d{9,12}$/.test(timestamp) || !/^[a-f0-9]{64}$/i.test(signature)) {
+      res.status(401).json({ message: 'Missing signature headers', code: 'invalid_agent_signature' });
+      return;
+    }
+    const skew = Math.abs(Math.floor(Date.now() / 1000) - Number.parseInt(timestamp, 10));
+    if (skew > MAX_CLOCK_SKEW_SECONDS) {
+      res.status(401).json({ message: 'Request timestamp outside allowed window', code: 'invalid_agent_signature' });
+      return;
+    }
+    next();
+  });
+
   // JSON body parsing with raw body capture for HMAC verification.
+  // Keep non-/v1 routes capped at 2 MB to prevent pre-auth memory exhaustion.
+  app.use(
+    '/v1',
+    express.json({
+      limit: '150mb',
+      verify: (req, _res, buf) => {
+        (req as Request).rawBody = Buffer.from(buf);
+      },
+    }),
+  );
   app.use(
     express.json({
-      // Large limit is only used by the signed archive-extraction endpoint (base64 ZIP uploads).
-      limit: '150mb',
+      limit: '2mb',
       verify: (req, _res, buf) => {
         (req as Request).rawBody = Buffer.from(buf);
       },
@@ -142,20 +182,39 @@ export function createApp(deps: AppDependencies) {
 
   /** Stream an uploaded body to a temporary file while hashing it for request signing. */
   function rawUploadToFile(req: Request, res: Response, next: NextFunction): void {
+    if (req.readableEnded || req.rawBody !== undefined) {
+      next(new ValidationError('Raw binary upload must use application/octet-stream content type'));
+      return;
+    }
     const maxBytes = config.maxUploadMb * 1024 * 1024;
     const filename = path.join(tmpDir, `upload-${crypto.randomUUID()}.tar.gz`);
+    const cleanup = () => {
+      void fsp.rm(filename, { force: true }).catch(() => undefined);
+    };
     const out = fs.createWriteStream(filename, { mode: 0o600 });
     const hash = crypto.createHash('sha256');
     let size = 0;
-    let tooLarge = false;
     let done = false;
 
+    // Never leave uploaded temp files behind if the request is rejected,
+    // aborted or the connection closes before the route finishes.
+    res.once('close', cleanup);
+    req.once('aborted', () => {
+      if (done) return;
+      done = true;
+      out.destroy();
+      cleanup();
+    });
+
     req.on('data', (chunk: Buffer) => {
-      if (tooLarge) return;
+      if (done) return;
       size += chunk.length;
       if (size > maxBytes) {
-        tooLarge = true;
+        done = true;
+        req.unpipe(out);
         out.destroy();
+        cleanup();
+        next(new HttpError(413, `Upload exceeds the ${config.maxUploadMb} MB agent limit`, 'payload_too_large'));
         return;
       }
       hash.update(chunk);
@@ -163,10 +222,6 @@ export function createApp(deps: AppDependencies) {
     req.on('end', () => {
       if (done) return;
       done = true;
-      if (tooLarge) {
-        fs.rm(filename, { force: true }, () => next(new HttpError(413, `Upload exceeds the ${config.maxUploadMb} MB agent limit`, 'payload_too_large')));
-        return;
-      }
       out.end(() => {
         req.uploadPath = filename;
         req.bodyDigest = hash.digest('hex');
@@ -177,11 +232,13 @@ export function createApp(deps: AppDependencies) {
       if (done) return;
       done = true;
       out.destroy();
-      fs.rm(filename, { force: true }, () => next(error));
+      cleanup();
+      next(error);
     });
     out.on('error', (error) => {
       if (done) return;
       done = true;
+      cleanup();
       next(error);
     });
     req.pipe(out);
@@ -192,6 +249,9 @@ export function createApp(deps: AppDependencies) {
     const digest = req.bodyDigest ?? bodyDigest(raw);
     const result = verifyDigest(config.token, req.headers, req.method, req.originalUrl, digest);
     if (!result.ok) {
+      if (req.uploadPath) {
+        void fsp.rm(req.uploadPath, { force: true }).catch(() => undefined);
+      }
       res.status(401).json({ message: result.reason, code: 'invalid_agent_signature' });
       return;
     }
@@ -210,9 +270,50 @@ export function createApp(deps: AppDependencies) {
       const labels = parseJsonQuery<Record<string, string>>(req.query.labels, {});
       const noCache = req.query.noCache === '1';
       const pull = req.query.pull === '1';
+      const streamMode = req.query.stream === '1';
       if (dockerfile && (!/^[a-zA-Z0-9_./-]{1,200}$/.test(dockerfile) || dockerfile.includes('..'))) {
         throw new ValidationError('Invalid dockerfile path');
       }
+
+      // Streaming mode sends newline-delimited JSON events while the image builds so
+      // the panel can show live build logs instead of waiting for the final result.
+      let pendingLines: string[] = [];
+      let flushTimer: NodeJS.Timeout | null = null;
+      const writeEvent = (payload: Record<string, unknown>) => {
+        if (!res.writableEnded) res.write(`${JSON.stringify(payload)}\n`);
+      };
+      const flushLines = () => {
+        if (!streamMode || res.writableEnded) return;
+        if (flushTimer) {
+          clearTimeout(flushTimer);
+          flushTimer = null;
+        }
+        if (pendingLines.length === 0) return;
+        const lines = pendingLines;
+        pendingLines = [];
+        writeEvent({ type: 'log', line: lines.join('') });
+      };
+      const queueLine = (line: string) => {
+        if (!streamMode) return;
+        // Collapse noisy carriage-return progress spinner updates to the final segment.
+        const cleaned = line.includes('\r') ? `${line.split('\r').pop() ?? ''}` : line;
+        if (cleaned.trim() === '') return;
+        pendingLines.push(cleaned);
+        if (pendingLines.length >= 120) {
+          flushLines();
+        } else if (!flushTimer) {
+          flushTimer = setTimeout(flushLines, 300);
+        }
+      };
+
+      if (streamMode) {
+        res.status(200);
+        res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, no-transform');
+        res.setHeader('X-Accel-Buffering', 'no');
+        res.flushHeaders();
+      }
+
       try {
         const result = await dockerService.buildImage({
           tag,
@@ -222,9 +323,26 @@ export function createApp(deps: AppDependencies) {
           labels,
           noCache,
           pull,
+          onLog: queueLine,
         });
-        res.json({ data: result });
+        if (streamMode) {
+          flushLines();
+          writeEvent({ type: 'result', data: result });
+          res.end();
+        } else {
+          res.json({ data: result });
+        }
+      } catch (error) {
+        if (streamMode) {
+          flushLines();
+          const logs = (error as { logs?: string }).logs ?? '';
+          writeEvent({ type: 'error', message: errorMessage(error), logs });
+          res.end();
+        } else {
+          throw error;
+        }
       } finally {
+        if (flushTimer) clearTimeout(flushTimer);
         await fsp.rm(req.uploadPath as string, { force: true }).catch(() => undefined);
       }
     }),
@@ -239,16 +357,24 @@ export function createApp(deps: AppDependencies) {
       const meta = parseJsonQuery<{ composeFile?: string; override?: string; env?: Record<string, string> }>(req.query.meta, {});
       if (!/^[a-z0-9][a-z0-9_-]{1,40}$/.test(project)) throw new ValidationError('Invalid compose project name');
       const composeFile = meta.composeFile || 'docker-compose.yml';
-      if (!/^[a-zA-Z0-9_./-]{1,200}$/.test(composeFile) || composeFile.includes('..')) throw new ValidationError('Invalid compose file path');
+      if (!/^[a-zA-Z0-9_./-]{1,200}$/.test(composeFile) || composeFile.includes('..') || path.isAbsolute(composeFile)) {
+        throw new ValidationError('Invalid compose file path');
+      }
       const dir = path.join(config.stateDir, 'compose', `${project}-${crypto.randomUUID().slice(0, 8)}`);
       await fsp.mkdir(dir, { recursive: true });
+      let succeeded = false;
       try {
+        await fileService.assertSafeTarGz(req.uploadPath as string);
         const extract = await dockerService.spawnCommand('tar', ['-xzf', req.uploadPath as string, '-C', dir], { timeoutMs: 120_000 });
         if (extract.code !== 0) throw new ValidationError(`Unable to extract compose source: ${extract.stderr || extract.stdout}`);
         const result = await dockerService.composeUp(project, dir, composeFile, meta.override || 'services: {}', meta.env || {});
+        succeeded = true;
         res.json({ data: { containers: result.containers, logs: result.logs, directory: dir, service: String(req.query.service || '') } });
       } finally {
         await fsp.rm(req.uploadPath as string, { force: true }).catch(() => undefined);
+        if (!succeeded) {
+          await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+        }
       }
     }),
   );
@@ -271,8 +397,60 @@ export function createApp(deps: AppDependencies) {
     }),
   );
 
+  app.post(
+    '/v1/volumes/:volume/sync-tar',
+    rawUploadToFile,
+    requireSignature,
+    asyncRoute(async (req, res) => {
+      const clean = req.query.clean === '1' || req.query.clean === 'true';
+      try {
+        const result = await fileService.syncTarArchive(param(req, 'volume'), req.uploadPath as string, clean);
+        res.json({ data: result });
+      } finally {
+        if (req.uploadPath) {
+          await fsp.rm(req.uploadPath, { force: true }).catch(() => undefined);
+        }
+      }
+    }),
+  );
+
+  // Backup import streams raw octet-stream archives, so rawUploadToFile must run before requireSignature.
+  app.post(
+    '/v1/volumes/:volume/backup/import',
+    rawUploadToFile,
+    requireSignature,
+    asyncRoute(async (req, res) => {
+      const filename = String(req.query.filename || '');
+      try {
+        const result = await backupService.importVolume(param(req, 'volume'), req.uploadPath as string, filename);
+        res.json({ data: { restored: true, bytes: result.bytes } });
+      } finally {
+        if (req.uploadPath) {
+          await fsp.rm(req.uploadPath, { force: true }).catch(() => undefined);
+        }
+      }
+    }),
+  );
+
   // Every other /v1 route is signature protected.
   app.use('/v1', requireSignature);
+
+  app.get(
+    '/v1/system/disk',
+    asyncRoute(async (_req, res) => {
+      const usage = await dockerService.dockerDiskUsage();
+      res.json({ data: usage });
+    }),
+  );
+
+  app.post(
+    '/v1/system/prune',
+    asyncRoute(async (req, res) => {
+      const all = Boolean(req.body?.all);
+      const result = await dockerService.pruneSystem(all);
+      res.json({ data: result });
+    }),
+  );
 
   app.get(
     '/health',
@@ -313,6 +491,35 @@ export function createApp(deps: AppDependencies) {
         dockerConnected = false;
       }
       res.json({ data: { ...system, hostname: system.hostname || config.nodeName, containers_running: containers.running, containers_total: containers.total, docker_connected: dockerConnected } });
+    }),
+  );
+
+  // ---- Host firewall (open/close published workload ports) ----
+  const firewallPortsSchema = z.object({
+    ports: z
+      .array(
+        z.object({
+          port: z.number().int().min(1).max(65535),
+          protocol: z.enum(['tcp', 'udp']).optional(),
+        }),
+      )
+      .min(1)
+      .max(200),
+  });
+
+  app.post(
+    '/v1/firewall/allow',
+    asyncRoute(async (req, res) => {
+      const body = firewallPortsSchema.parse(req.body);
+      res.json({ data: await firewallService.allow(body.ports) });
+    }),
+  );
+
+  app.post(
+    '/v1/firewall/revoke',
+    asyncRoute(async (req, res) => {
+      const body = firewallPortsSchema.parse(req.body);
+      res.json({ data: await firewallService.revoke(body.ports) });
     }),
   );
 
@@ -530,7 +737,7 @@ export function createApp(deps: AppDependencies) {
     }),
   );
 
-  // ---- Backups (volume export/import streams) ----
+  // ---- Backups (volume export stream; import is registered above before requireSignature) ----
   app.get(
     '/v1/volumes/:volume/backup/export',
     asyncRoute(async (req, res) => {
@@ -539,25 +746,19 @@ export function createApp(deps: AppDependencies) {
   );
 
   app.post(
-    '/v1/volumes/:volume/backup/import',
-    rawUploadToFile,
-    requireSignature,
-    asyncRoute(async (req, res) => {
-      const filename = String(req.query.filename || '');
-      try {
-        const result = await backupService.importVolume(param(req, 'volume'), req.uploadPath as string, filename);
-        res.json({ data: { restored: true, bytes: result.bytes } });
-      } finally {
-        await fsp.rm(req.uploadPath as string, { force: true }).catch(() => undefined);
-      }
-    }),
-  );
-
-  app.post(
     '/v1/compose/down',
     asyncRoute(async (req, res) => {
-      const body = z.object({ project: z.string(), directory: z.string(), composeFile: z.string() }).parse(req.body);
-      const base = path.join(config.stateDir, 'compose');
+      const body = z
+        .object({
+          project: z.string().regex(/^[a-z0-9][a-z0-9_-]{1,40}$/, 'Invalid compose project name'),
+          directory: z.string().min(1).max(1024),
+          composeFile: z
+            .string()
+            .regex(/^[a-zA-Z0-9_./-]{1,200}$/, 'Invalid compose file path')
+            .refine((v) => !v.includes('..') && !path.isAbsolute(v), 'Invalid compose file path'),
+        })
+        .parse(req.body);
+      const base = path.resolve(path.join(config.stateDir, 'compose'));
       const dir = path.resolve(body.directory);
       if (!dir.startsWith(base + path.sep)) throw new ValidationError('Invalid compose directory');
       await dockerService.composeDown(body.project, dir, body.composeFile);
@@ -597,7 +798,7 @@ export function createApp(deps: AppDependencies) {
     res.status(500).json({ message: errorMessage(error), code: 'internal_error' });
   });
 
-  return { app, dockerService, fileService, backupService, metrics };
+  return { app, dockerService, fileService, backupService, firewallService, metrics };
 }
 
 export function createAgentServer(deps: AppDependencies) {
@@ -608,7 +809,15 @@ export function createAgentServer(deps: AppDependencies) {
   const maxSessions = 64;
 
   server.on('upgrade', (req, socket, head) => {
-    const url = new URL(req.url || '/', 'http://agent.local');
+    let url: URL;
+    let name: string;
+    try {
+      url = new URL(req.url || '/', 'http://agent.local');
+    } catch {
+      socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
     const match = url.pathname.match(/^\/v1\/containers\/([^/]+)\/terminal$/);
     if (!match) {
       socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
@@ -621,7 +830,13 @@ export function createAgentServer(deps: AppDependencies) {
       socket.destroy();
       return;
     }
-    const name = decodeURIComponent(match[1]);
+    try {
+      name = decodeURIComponent(match[1]);
+    } catch {
+      socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
     if (!NAME_PATTERN.test(name)) {
       socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
       socket.destroy();
@@ -633,8 +848,8 @@ export function createAgentServer(deps: AppDependencies) {
       return;
     }
     const mode: TerminalMode = url.searchParams.get('mode') === 'console' ? 'console' : 'shell';
-    activeSessions += 1;
     wss.handleUpgrade(req, socket, head, (ws) => {
+      activeSessions += 1;
       ws.on('close', () => {
         activeSessions = Math.max(0, activeSessions - 1);
       });

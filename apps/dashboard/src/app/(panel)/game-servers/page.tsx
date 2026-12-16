@@ -7,7 +7,7 @@ import { toast } from 'sonner';
 import { Gamepad2, MoreHorizontal, Play, Plus, RefreshCw, RotateCw, Square, Users } from 'lucide-react';
 import { cn, formatMb, getErrorMessage, relativeTime } from '@cloud-panel/shared';
 import type { GameServer } from '@cloud-panel/types';
-import { gameServersApi } from '@/lib/api';
+import { ApiError, gameServersApi } from '@/lib/api';
 import { PageHeader, EmptyState, ErrorState, CardsSkeleton } from '@/components/shared';
 import { Button } from '@/components/ui/button';
 import { Badge, StatusBadge } from '@/components/ui/badge';
@@ -79,7 +79,9 @@ export default function GameServersPage() {
 }
 
 function errorText(error: unknown): string {
-  const e = error as { response?: { data?: { message?: string; errors?: Record<string, string[]> } }; message?: string };
-  const first = e?.response?.data?.errors ? Object.values(e.response.data.errors)[0]?.[0] : null;
-  return first || e?.response?.data?.message || e?.message || getErrorMessage(error);
+  if (error instanceof ApiError) {
+    const first = Object.values(error.errors)[0]?.[0];
+    return first || error.message;
+  }
+  return getErrorMessage(error);
 }

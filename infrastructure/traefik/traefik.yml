@@ -26,7 +26,9 @@ accessLog: {}
 certificatesResolvers:
   letsencrypt:
     acme:
-      email: "admin@example.com" # replace with ACME_EMAIL
+      # Optional ACME contact email. Leave unset/empty to register without a
+      # contact address; never use example.com/.org/.net (Let's Encrypt rejects it).
+      # email: "admin@your-domain.com"
       storage: "/letsencrypt/acme.json"
       httpChallenge:
         entryPoint: web
@@ -34,7 +36,7 @@ certificatesResolvers:
   # Give Traefik a scoped Cloudflare token with Zone:Read + DNS:Edit: CF_DNS_API_TOKEN.
   cloudflare:
     acme:
-      email: "admin@example.com"
+      # email: "admin@your-domain.com"
       storage: "/letsencrypt/acme.json"
       dnsChallenge:
         provider: cloudflare

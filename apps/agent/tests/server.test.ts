@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 import { signRequest } from '../src/auth.js';
@@ -67,5 +70,135 @@ describe('agent http api', () => {
   it('does not allow unsigned archive uploads', async () => {
     const res = await request(app).post('/v1/builds?tag=evil').set('content-type', 'application/octet-stream').send(Buffer.from('not signed'));
     expect(res.status).toBe(401);
+  });
+
+  it('does not leave upload temp files behind when an upload is rejected or badly signed', async () => {
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cp-agent-'));
+    const isolatedApp = createApp({ config: { ...config, stateDir }, dockerService: dockerStub }).app;
+    try {
+      const unsigned = await request(isolatedApp)
+        .post('/v1/builds?tag=cp%2Fevil%3Alatest')
+        .set('content-type', 'application/octet-stream')
+        .send(Buffer.from('not signed'));
+      expect(unsigned.status).toBe(401);
+
+      const timestamp = String(Math.floor(Date.now() / 1000));
+      const badSignature = await request(isolatedApp)
+        .post('/v1/builds?tag=cp%2Fevil%3Alatest')
+        .set('x-agent-timestamp', timestamp)
+        .set('x-agent-signature', 'a'.repeat(64))
+        .set('content-type', 'application/octet-stream')
+        .send(Buffer.from('invalid signature body'));
+      expect(badSignature.status).toBe(401);
+
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(fs.readdirSync(path.join(stateDir, 'tmp'))).toEqual([]);
+    } finally {
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  it('validates signed firewall allow/revoke requests and delegates them to the firewall service', async () => {
+    const calls: unknown[] = [];
+    const firewallStub = {
+      allow: async (ports: unknown) => {
+        calls.push(['allow', ports]);
+        return { managed: true, backend: 'ufw', action: 'allow', ports: ['25565/tcp'] };
+      },
+      revoke: async (ports: unknown) => {
+        calls.push(['revoke', ports]);
+        return { managed: true, backend: 'ufw', action: 'revoke', ports: ['25565/tcp'] };
+      },
+    } as never;
+    const firewallApp = createApp({ config, dockerService: dockerStub, firewallService: firewallStub }).app;
+
+    const allowPath = '/v1/firewall/allow';
+    const allow = signed('POST', allowPath, { ports: [{ port: 25565, protocol: 'tcp' }] });
+    const allowRes = await request(firewallApp).post(allowPath).set(allow.headers).send(allow.raw);
+    expect(allowRes.status).toBe(200);
+    expect(allowRes.body.data).toMatchObject({ managed: true, backend: 'ufw' });
+
+    const revokePath = '/v1/firewall/revoke';
+    const revoke = signed('POST', revokePath, { ports: [{ port: 25565, protocol: 'tcp' }] });
+    const revokeRes = await request(firewallApp).post(revokePath).set(revoke.headers).send(revoke.raw);
+    expect(revokeRes.status).toBe(200);
+    expect(calls).toEqual([
+      ['allow', [{ port: 25565, protocol: 'tcp' }]],
+      ['revoke', [{ port: 25565, protocol: 'tcp' }]],
+    ]);
+
+    const unsigned = await request(firewallApp).post(allowPath).send({ ports: [{ port: 25565, protocol: 'tcp' }] });
+    expect(unsigned.status).toBe(401);
+
+    const invalid = signed('POST', allowPath, { ports: [{ port: 70000, protocol: 'tcp' }] });
+    const invalidRes = await request(firewallApp).post(allowPath).set(invalid.headers).send(invalid.raw);
+    expect(invalidRes.status).toBe(422);
+  });
+
+  it('streams build logs as NDJSON when stream=1 is requested', async () => {
+    const buildStub = {
+      buildImage: async (spec: { onLog?: (line: string) => void }) => {
+        spec.onLog?.('Step 1/2 : FROM node:24-alpine\n');
+        spec.onLog?.(' ---> using cache\n');
+        return { imageId: 'sha256:streamed', tag: 'cp/app:stream', logs: 'Step 1/2 : FROM node:24-alpine\n ---> using cache\n' };
+      },
+    } as never;
+    const streamApp = createApp({ config, dockerService: buildStub }).app;
+    const raw = 'fake-tar-body';
+    const path = '/v1/builds?tag=cp%2Fapp%3Astream&stream=1';
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const res = await request(streamApp)
+      .post(path)
+      .set('x-agent-timestamp', timestamp)
+      .set('x-agent-signature', signRequest(TOKEN, timestamp, 'POST', path, raw))
+      .set('content-type', 'application/octet-stream')
+      .send(raw);
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toContain('application/x-ndjson');
+    const lines = res.text.trim().split('\n').map((line) => JSON.parse(line) as { type: string; line?: string; data?: { imageId?: string } });
+    const logLines = lines.filter((l) => l.type === 'log').map((l) => l.line).join('');
+    expect(logLines).toContain('Step 1/2');
+    expect(lines.find((l) => l.type === 'result')?.data?.imageId).toBe('sha256:streamed');
+  });
+
+  it('verifies HMAC signatures on raw backup import streams after upload hashing', async () => {
+    const imported: Array<{ volume: string; filename: string }> = [];
+    const backupStub = {
+      importVolume: async (volume: string, _uploadPath: string, filename: string) => {
+        imported.push({ volume, filename });
+        return { bytes: 18 };
+      },
+    } as never;
+    const backupApp = createApp({ config, backupService: backupStub }).app;
+    const raw = 'signed-backup-body';
+    const path = '/v1/volumes/cp-proj-demo/backup/import?filename=backup.tar.gz';
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const res = await request(backupApp)
+      .post(path)
+      .set('x-agent-timestamp', timestamp)
+      .set('x-agent-signature', signRequest(TOKEN, timestamp, 'POST', path, raw))
+      .set('content-type', 'application/octet-stream')
+      .send(raw);
+    expect(res.status).toBe(200);
+    expect(res.body.data).toEqual({ restored: true, bytes: 18 });
+    expect(imported).toEqual([{ volume: 'cp-proj-demo', filename: 'backup.tar.gz' }]);
+  });
+
+  it('rejects host network mode in /v1/containers/run and invalid compose/down inputs', async () => {
+    const hostNet = signed('POST', '/v1/containers/run', {
+      name: 'cp-evil-host',
+      image: 'nginx:alpine',
+      network: 'host',
+    });
+    const hostRes = await request(app).post('/v1/containers/run').set(hostNet.headers).send(hostNet.raw);
+    expect(hostRes.status).toBe(422);
+
+    const badCompose = signed('POST', '/v1/compose/down', {
+      project: '--help',
+      directory: '/tmp/compose/foo',
+      composeFile: '../evil.yml',
+    });
+    const composeRes = await request(app).post('/v1/compose/down').set(badCompose.headers).send(badCompose.raw);
+    expect(composeRes.status).toBe(422);
   });
 });

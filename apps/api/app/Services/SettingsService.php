@@ -3,9 +3,19 @@
 namespace App\Services;
 
 use App\Models\Setting;
+use Illuminate\Contracts\Encryption\DecryptException;
+use Illuminate\Support\Facades\Crypt;
 
 class SettingsService
 {
+    /** Keys whose values are encrypted at rest with APP_KEY. */
+    public const ENCRYPTED_KEYS = [
+        'alert_webhook_url',
+        'alert_webhook_secret',
+        'telegram_bot_token',
+        'discord_webhook_url',
+    ];
+
     /** @return array<string, mixed> */
     public function defaults(): array
     {
@@ -26,6 +36,12 @@ class SettingsService
             'agent_offline_after' => config('panel.agent_offline_after'),
             'alert_webhook_url' => null,
             'alert_webhook_secret' => null,
+            'telegram_bot_token' => null,
+            'telegram_chat_id' => null,
+            'discord_webhook_url' => null,
+            'notify_on_deploy_success' => true,
+            'notify_on_deploy_failed' => true,
+            'notify_on_alerts' => true,
         ];
     }
 
@@ -35,6 +51,13 @@ class SettingsService
         $defaults = $this->defaults();
         $stored = Setting::all()->mapWithKeys(function (Setting $setting) {
             $value = $setting->value;
+            if ($value !== null && $setting->encrypted) {
+                try {
+                    $value = Crypt::decryptString((string) $value);
+                } catch (DecryptException) {
+                    return [$setting->key => null];
+                }
+            }
             if ($value !== null) {
                 $decoded = json_decode($value, true);
                 $value = json_last_error() === JSON_ERROR_NONE ? $decoded : $value;
@@ -53,7 +76,15 @@ class SettingsService
 
     public function set(string $key, mixed $value): void
     {
-        Setting::updateOrCreate(['key' => $key], ['value' => json_encode($value), 'encrypted' => false]);
+        $shouldEncrypt = $value !== null && in_array($key, self::ENCRYPTED_KEYS, true);
+        $encoded = json_encode($value);
+        Setting::updateOrCreate(
+            ['key' => $key],
+            [
+                'value' => $shouldEncrypt ? Crypt::encryptString((string) $encoded) : $encoded,
+                'encrypted' => $shouldEncrypt,
+            ],
+        );
     }
 
     /** @param array<string, mixed> $values */
@@ -64,11 +95,14 @@ class SettingsService
         }
     }
 
-    /** Public settings returned to the dashboard (never includes webhook secrets). */
+    /** Public settings returned to the dashboard (never includes webhook/bot secrets). */
     public function publicSettings(): array
     {
         $all = $this->all();
-        unset($all['alert_webhook_secret']);
+        $all['alert_webhook_secret_set'] = ! empty($all['alert_webhook_secret']);
+        $all['telegram_bot_token_set'] = ! empty($all['telegram_bot_token']);
+        $all['discord_webhook_set'] = ! empty($all['discord_webhook_url']);
+        unset($all['alert_webhook_secret'], $all['telegram_bot_token'], $all['discord_webhook_url']);
 
         return $all;
     }

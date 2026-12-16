@@ -176,8 +176,27 @@ class FileController extends Controller
 
     protected function listFiles(array $target, Request $request): JsonResponse
     {
-        $path = (string) $request->query('path', '');
-        $entries = $this->agentFor($target)->request('GET', '/v1/volumes/'.rawurlencode($target['volume']).'/files', ['path' => $path]);
+        $path = trim(str_replace('\\', '/', (string) $request->query('path', '')), '/');
+        $endpoint = '/v1/volumes/'.rawurlencode($target['volume']).'/files';
+        try {
+            $entries = $this->agentFor($target)->request('GET', $endpoint, ['path' => $path]);
+        } catch (AgentException $e) {
+            // The persistent volume is mounted at /data inside workloads, so older links or
+            // bookmarks may ask for path=data. If no real "data" folder exists inside the
+            // volume, transparently serve the volume root instead of failing.
+            if ($e->status === 404 && in_array($path, ['data', '/data'], true)) {
+                $entries = $this->agentFor($target)->request('GET', $endpoint, ['path' => '']);
+                $path = '';
+            } elseif ($e->status === 404 && $path !== '') {
+                throw new AgentException(
+                    message: "The folder [{$path}] does not exist in this volume. Return to the root folder and try again.",
+                    status: 404,
+                    errorCode: 'file_not_found',
+                );
+            } else {
+                throw $e;
+            }
+        }
 
         return response()->json(['data' => $entries, 'meta' => ['path' => $path, 'volume' => $target['volume']]]);
     }
@@ -228,14 +247,15 @@ class FileController extends Controller
         }
         $dir = trim(str_replace('\\', '/', (string) $request->input('path', '')), '/');
         $targetPath = $dir === '' ? $name : $dir.'/'.$name;
-        $bytes = file_get_contents($file->getRealPath());
-        if ($bytes === false) {
+        $realPath = $file->getRealPath();
+        if (! $realPath || ! is_file($realPath)) {
             throw ValidationException::withMessages(['file' => ['Unable to read uploaded file.']]);
         }
-        $this->agentFor($target)->uploadContents('PUT', '/v1/volumes/'.rawurlencode($target['volume']).'/files', ['path' => $targetPath], $bytes, 300, 'application/octet-stream');
-        ActivityLogger::log('file.uploaded', "File {$targetPath} uploaded to {$target['label']}", $target['subject'], ['path' => $targetPath, 'size' => strlen($bytes)]);
+        $size = (int) filesize($realPath);
+        $this->agentFor($target)->uploadFile('PUT', '/v1/volumes/'.rawurlencode($target['volume']).'/files', ['path' => $targetPath], $realPath, 300);
+        ActivityLogger::log('file.uploaded', "File {$targetPath} uploaded to {$target['label']}", $target['subject'], ['path' => $targetPath, 'size' => $size]);
 
-        return response()->json(['data' => ['uploaded' => true, 'path' => $targetPath, 'size' => strlen($bytes)]], 201);
+        return response()->json(['data' => ['uploaded' => true, 'path' => $targetPath, 'size' => $size]], 201);
     }
 
     protected function download(array $target, Request $request): Response
@@ -322,16 +342,15 @@ class FileController extends Controller
         }
         // Validate locally first so obviously unsafe archives never reach a node.
         $tmp = tempnam(sys_get_temp_dir(), 'cpzip');
+        $checkDir = sys_get_temp_dir().DIRECTORY_SEPARATOR.'cpzip-check-'.bin2hex(random_bytes(8));
         file_put_contents($tmp, $bytes);
         try {
-            app(\App\Services\SourceManager::class)->extractZip($tmp, sys_get_temp_dir().DIRECTORY_SEPARATOR.'cpzip-check-'.bin2hex(random_bytes(4)));
+            app(\App\Services\SourceManager::class)->extractZip($tmp, $checkDir);
         } catch (\Throwable $e) {
             throw ValidationException::withMessages(['file' => ['Archive rejected: '.$e->getMessage()]]);
         } finally {
             @unlink($tmp);
-            foreach (glob(sys_get_temp_dir().DIRECTORY_SEPARATOR.'cpzip-check-*') ?: [] as $dir) {
-                \Illuminate\Support\Facades\File::deleteDirectory($dir);
-            }
+            \Illuminate\Support\Facades\File::deleteDirectory($checkDir);
         }
         $this->agentFor($target)->request('POST', '/v1/volumes/'.rawurlencode($target['volume']).'/files/zip-upload', json: [
             'destination' => $request->input('destination') ?? '',

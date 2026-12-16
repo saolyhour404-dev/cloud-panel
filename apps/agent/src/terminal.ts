@@ -40,6 +40,7 @@ export class TerminalSession {
   async start(): Promise<void> {
     try {
       const info = await this.dockerService.inspect(this.containerName);
+      if (this.closed) return;
       if (!info.State?.Running) {
         this.fail('container_not_running', 'The container is not running. Start it before opening a console.');
         return;
@@ -68,8 +69,17 @@ export class TerminalSession {
         } else {
           const stdout = new PassThrough();
           const stderr = new PassThrough();
-          stdout.on('data', (chunk: Buffer) => this.sendOutput(chunk.toString('utf8')));
-          stderr.on('data', (chunk: Buffer) => this.sendOutput(chunk.toString('utf8')));
+          stdout.on('data', (chunk: Buffer) => {
+            this.resetIdle();
+            this.sendOutput(chunk.toString('utf8'));
+          });
+          stderr.on('data', (chunk: Buffer) => {
+            this.resetIdle();
+            this.sendOutput(chunk.toString('utf8'));
+          });
+          stream.on('end', () => this.exit(0));
+          stream.on('close', () => this.exit(0));
+          stream.on('error', (error: Error) => this.fail('stream_error', error.message));
           this.dockerService.docker.modem.demuxStream(stream, stdout, stderr);
         }
         this.flushPendingInput();

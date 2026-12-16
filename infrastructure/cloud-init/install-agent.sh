@@ -7,6 +7,8 @@
 #   --image-tag TAG      Docker image tag for the agent (default: cloud-panel-agent:latest)
 #   --state-dir DIR      Agent persistent state directory on the host (default: /var/lib/cloud-panel/agent)
 #   --traefik-container  Name of the Traefik container on this node (default: cp-traefik)
+#   --acme-email EMAIL   Optional Let's Encrypt contact email (omit for no contact email;
+#                        reserved @example.com/.org/.net addresses are rejected by Let's Encrypt)
 #   --nginx              Install Nginx as an optional advanced VHost edge (not required)
 set -euo pipefail
 
@@ -16,6 +18,7 @@ STATE_DIR="/var/lib/cloud-panel/agent"
 TAG="cloud-panel-agent:latest"
 REPO_URL=""
 TRAEFIK_CONTAINER="cp-traefik"
+ACME_EMAIL="${ACME_EMAIL:-}"
 INSTALL_NGINX="no"
 
 while [ $# -gt 0 ]; do
@@ -26,6 +29,7 @@ while [ $# -gt 0 ]; do
     --image-tag) TAG="${2:?}"; shift 2 ;;
     --panel-repo) REPO_URL="${2:?}"; shift 2 ;;
     --traefik-container) TRAEFIK_CONTAINER="${2:?}"; shift 2 ;;
+    --acme-email) ACME_EMAIL="${2:-}"; shift 2 ;;
     --nginx) INSTALL_NGINX="yes"; shift ;;
     -h|--help) grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
@@ -36,6 +40,13 @@ if [ "$(id -u)" -ne 0 ]; then echo "Run as root (sudo)." >&2; exit 1; fi
 if [ -z "$AGENT_TOKEN" ] || [ "${#AGENT_TOKEN}" -lt 24 ]; then
   echo "Provide --token with at least 24 characters, e.g. --token \"\$(openssl rand -hex 32)\"." >&2
   exit 1
+fi
+if [ -n "$ACME_EMAIL" ]; then
+  case "$(printf '%s' "$ACME_EMAIL" | tr '[:upper:]' '[:lower:]')" in
+    *@example.com|*@example.org|*@example.net)
+      echo "ACME email cannot use a reserved example.com/.org/.net domain (Let's Encrypt rejects it). Omit --acme-email or pass a real address." >&2
+      exit 1 ;;
+  esac
 fi
 
 export DEBIAN_FRONTEND=noninteractive
@@ -81,10 +92,10 @@ services:
       - --providers.docker.network=cloud-panel
       - --entrypoints.web.address=:80
       - --entrypoints.websecure.address=:443
-      - --certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:-admin@example.com}
+      - --certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:-}
       - --certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json
       - --certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=web
-      - --certificatesresolvers.cloudflare.acme.email=${ACME_EMAIL:-admin@example.com}
+      - --certificatesresolvers.cloudflare.acme.email=${ACME_EMAIL:-}
       - --certificatesresolvers.cloudflare.acme.storage=/letsencrypt/acme.json
       - --certificatesresolvers.cloudflare.acme.dnschallenge.provider=cloudflare
     environment:

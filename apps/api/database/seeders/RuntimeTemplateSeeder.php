@@ -28,13 +28,15 @@ class RuntimeTemplateSeeder extends Seeder
 ARG PHP_VERSION={{PHP_VERSION}}
 FROM composer:2 AS vendor
 WORKDIR /app
-COPY . .
+{{COMPOSER_COPY}}
 RUN if [ -f composer.json ]; then \
       if [ -f composer.lock ]; then \
         composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader --no-scripts --ignore-platform-reqs; \
       else \
         composer update --no-dev --no-interaction --prefer-dist --optimize-autoloader --no-scripts --ignore-platform-reqs; \
       fi; \
+    else \
+      mkdir -p /app/vendor; \
     fi
 
 FROM php:{{PHP_VERSION}}-fpm-alpine
@@ -46,13 +48,14 @@ RUN apk add --no-cache nginx icu-libs libpng libjpeg-turbo libzip libpq postgres
     && (php -m | grep -qi 'opcache' || docker-php-ext-install opcache) \
     && apk del .build-deps
 WORKDIR /var/www/html
-COPY --from=vendor /app /var/www/html
+COPY . .
+COPY --from=vendor /app/vendor ./vendor
+{{BUILD_STEPS}}
 COPY .cloud-panel/nginx-app.conf /etc/nginx/nginx.conf
 COPY .cloud-panel/start-app.sh /usr/local/bin/start-app.sh
 RUN chmod +x /usr/local/bin/start-app.sh \
     && mkdir -p storage/framework/cache storage/framework/sessions storage/framework/views storage/logs bootstrap/cache \
     && chown -R www-data:www-data storage bootstrap/cache
-{{BUILD_STEPS}}
 EXPOSE 8080
 CMD ["/usr/local/bin/start-app.sh"]
 DOCKER;
@@ -66,7 +69,7 @@ FROM node:{{NODE_VERSION}}-alpine AS build
 WORKDIR /app
 RUN apk add --no-cache libc6-compat
 COPY package*.json pnpm-lock.yaml* yarn.lock* .npmrc* ./
-RUN if [ -f pnpm-lock.yaml ]; then npm install -g pnpm && pnpm install --frozen-lockfile; elif [ -f yarn.lock ]; then npm install -g yarn && yarn install --frozen-lockfile; elif [ -f package-lock.json ]; then npm ci; else npm install; fi
+RUN if [ -f pnpm-lock.yaml ]; then npm install -g pnpm && (pnpm install --frozen-lockfile || pnpm install); elif [ -f yarn.lock ]; then npm install -g yarn && (yarn install --frozen-lockfile || yarn install); elif [ -f package-lock.json ]; then (npm ci || npm install); else npm install; fi
 COPY . .
 {{BUILD_STEPS}}
 
@@ -88,7 +91,7 @@ FROM node:{{NODE_VERSION}}-alpine AS build
 WORKDIR /app
 RUN apk add --no-cache libc6-compat
 COPY package*.json pnpm-lock.yaml* yarn.lock* .npmrc* ./
-RUN if [ -f pnpm-lock.yaml ]; then npm install -g pnpm && pnpm install --frozen-lockfile; elif [ -f yarn.lock ]; then npm install -g yarn && yarn install --frozen-lockfile; elif [ -f package-lock.json ]; then npm ci; else npm install; fi
+RUN if [ -f pnpm-lock.yaml ]; then npm install -g pnpm && (pnpm install --frozen-lockfile || pnpm install); elif [ -f yarn.lock ]; then npm install -g yarn && (yarn install --frozen-lockfile || yarn install); elif [ -f package-lock.json ]; then (npm ci || npm install); else npm install; fi
 COPY . .
 RUN {{BUILD_COMMAND}}
 
@@ -119,8 +122,9 @@ FROM python:{{PYTHON_VERSION}}-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential libpq-dev curl && rm -rf /var/lib/apt/lists/*
+{{INSTALL_STEPS}}
 COPY . .
-RUN if [ -f requirements.txt ]; then pip install -r requirements.txt; elif [ -f pyproject.toml ]; then pip install .; fi
+{{INSTALL_AFTER_COPY}}
 {{EXTRA_INSTALL}}
 {{BUILD_STEPS}}
 EXPOSE {{PORT}}
@@ -147,6 +151,51 @@ COPY --from=build /out/app /usr/local/bin/app
 EXPOSE {{PORT}}
 CMD ["/usr/local/bin/app"]
 DOCKER;
+    }
+
+    /**
+     * Dedicated presets for long-running chat bots. They reuse the Node.js and
+     * Python Dockerfiles, force process-stability health checks (no HTTP probe)
+     * and resolve their base language runtime via config.base_runtime.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public static function botRuntimeTemplates(): array
+    {
+        return [
+            [
+                'slug' => 'telegram_bot_node', 'name' => 'Telegram bot (Node.js)', 'category' => 'bot', 'icon' => 'Bot',
+                'description' => 'Telegram bot on Node.js with grammY, Telegraf or node-telegram-bot-api. Installs npm/pnpm/yarn dependencies, starts your bot entrypoint automatically and verifies process stability instead of an HTTP health endpoint. Add BOT_TOKEN under Environment variables and leave the health path empty.',
+                'dockerfile' => self::nodeDockerfile(), 'build_command' => null, 'start_command' => 'node bot.js',
+                'default_port' => 3000, 'health_path' => '', 'default_version' => '24',
+                'version_options' => self::NODE_VERSIONS,
+                'config' => ['base_runtime' => 'node', 'process_only' => true, 'bot' => 'telegram', 'package_managers' => ['npm', 'pnpm', 'yarn']],
+            ],
+            [
+                'slug' => 'discord_bot_node', 'name' => 'Discord bot (Node.js)', 'category' => 'bot', 'icon' => 'Bot',
+                'description' => 'Discord bot on Node.js with discord.js. Installs dependencies, runs a TypeScript/build step when present, starts your bot entrypoint automatically and verifies process stability instead of an HTTP health endpoint. Add DISCORD_TOKEN under Environment variables and leave the health path empty.',
+                'dockerfile' => self::nodeDockerfile(), 'build_command' => null, 'start_command' => 'node bot.js',
+                'default_port' => 3000, 'health_path' => '', 'default_version' => '24',
+                'version_options' => self::NODE_VERSIONS,
+                'config' => ['base_runtime' => 'node', 'process_only' => true, 'bot' => 'discord', 'package_managers' => ['npm', 'pnpm', 'yarn']],
+            ],
+            [
+                'slug' => 'telegram_bot_python', 'name' => 'Telegram bot (Python)', 'category' => 'bot', 'icon' => 'Bot',
+                'description' => 'Telegram bot on Python with aiogram, python-telegram-bot or pyTelegramBotAPI. Installs requirements.txt, runs bot.py/main.py automatically and verifies process stability instead of an HTTP health endpoint. Add BOT_TOKEN under Environment variables and leave the health path empty.',
+                'dockerfile' => self::pythonDockerfile(), 'build_command' => null, 'start_command' => 'python bot.py',
+                'default_port' => 8000, 'health_path' => '', 'default_version' => '3.13',
+                'version_options' => self::PYTHON_VERSIONS,
+                'config' => ['base_runtime' => 'python', 'process_only' => true, 'bot' => 'telegram', 'install' => 'pip install -r requirements.txt'],
+            ],
+            [
+                'slug' => 'discord_bot_python', 'name' => 'Discord bot (Python)', 'category' => 'bot', 'icon' => 'Bot',
+                'description' => 'Discord bot on Python with discord.py, nextcord or disnake. Installs requirements.txt, runs bot.py/main.py automatically and verifies process stability instead of an HTTP health endpoint. Add DISCORD_TOKEN under Environment variables and leave the health path empty.',
+                'dockerfile' => self::pythonDockerfile(), 'build_command' => null, 'start_command' => 'python bot.py',
+                'default_port' => 8000, 'health_path' => '', 'default_version' => '3.13',
+                'version_options' => self::PYTHON_VERSIONS,
+                'config' => ['base_runtime' => 'python', 'process_only' => true, 'bot' => 'discord', 'install' => 'pip install -r requirements.txt'],
+            ],
+        ];
     }
 
     public function run(): void
@@ -187,6 +236,14 @@ DOCKER;
             [
                 'slug' => 'react', 'name' => 'React / Vite', 'category' => 'application', 'icon' => 'React',
                 'description' => 'Vite or Create React App production build served by Nginx with SPA fallback. Supports Node.js 18, 20, 22, 24 and 26.',
+                'dockerfile' => self::frontendDockerfile(), 'build_command' => 'npm run build', 'start_command' => null,
+                'default_port' => 8080, 'health_path' => '/', 'default_version' => '24',
+                'version_options' => self::NODE_VERSIONS,
+                'config' => ['output_directory' => 'dist', 'spa_fallback' => true],
+            ],
+            [
+                'slug' => 'vue', 'name' => 'Vue.js / Vite', 'category' => 'application', 'icon' => 'Vue',
+                'description' => 'Vue 3 / Vite or Vue CLI production build served by Nginx with SPA fallback. Auto-detects npm, pnpm or yarn and builds into dist/. Supports Node.js 18, 20, 22, 24 and 26.',
                 'dockerfile' => self::frontendDockerfile(), 'build_command' => 'npm run build', 'start_command' => null,
                 'default_port' => 8080, 'health_path' => '/', 'default_version' => '24',
                 'version_options' => self::NODE_VERSIONS,
@@ -265,6 +322,8 @@ DOCKER;
                 'config' => [],
             ],
         ];
+
+        $templates = array_merge($templates, self::botRuntimeTemplates());
 
         foreach ($templates as $template) {
             RuntimeTemplate::firstOrCreate(['slug' => $template['slug']], array_merge($template, ['is_builtin' => true]));

@@ -6,8 +6,10 @@ use App\Models\Container;
 use App\Models\GameServer;
 use App\Models\GameTemplate;
 use App\Models\MonitoringMetric;
+use App\Models\Node;
 use App\Services\Agent\AgentClient;
 use App\Services\Agent\AgentException;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use App\Exceptions\OperationException;
 
@@ -19,6 +21,7 @@ class GameServerService
         private readonly TraefikService $traefik,
         private readonly AlertService $alerts,
         private readonly SettingsService $settings,
+        private readonly HostPortService $hostPorts,
     ) {}
 
     public function containerNameFor(GameServer $server): string
@@ -86,9 +89,55 @@ class GameServerService
                 }
             }
 
-            $agent->runContainer($this->gameSpec($server), 900);
+            // Remember the previously published ports so firewall rules for ports
+            // that get reassigned below can be cleaned up after the restart.
+            $previousPorts = $this->firewallPorts($server);
+
+            // Another container on the node (for example a Minecraft server started
+            // outside the panel) may already publish one of the ports recorded for
+            // this server. Move our ports before Docker rejects the bind.
+            $this->ensureHostPortsAvailable($server, $node);
+
+            $attempts = 0;
+            while (true) {
+                try {
+                    $agent->runContainer($this->gameSpec($server), 900);
+                    break;
+                } catch (AgentException $e) {
+                    if (! $this->isPortConflict($e)) {
+                        throw $e;
+                    }
+                    $attempts++;
+                    if ($attempts > 3) {
+                        throw new OperationException('No free public port could be bound for this game server: '.$e->getMessage());
+                    }
+                    // The container list did not show the conflict (race or a host
+                    // process); move the offending port(s) and try again.
+                    $conflictPorts = $this->conflictPorts($e->getMessage());
+                    if ($this->reassignHostPorts($server, $node, $conflictPorts) === [] && $conflictPorts !== []) {
+                        $this->reassignHostPorts($server, $node, []);
+                    }
+                }
+            }
+
             if ($server->sftp_username && $server->sftp_password && $server->sftp_port) {
-                $agent->runContainer($this->sftpSpec($server), 300);
+                $this->ensureSftpPortAvailable($server, $node);
+                $sftpAttempts = 0;
+                while (true) {
+                    try {
+                        $agent->runContainer($this->sftpSpec($server), 300);
+                        break;
+                    } catch (AgentException $e) {
+                        if (! $this->isPortConflict($e)) {
+                            throw $e;
+                        }
+                        $sftpAttempts++;
+                        if ($sftpAttempts > 2) {
+                            throw new OperationException('No free SFTP port could be bound for this game server: '.$e->getMessage());
+                        }
+                        $this->reassignSftpPort($server, $node);
+                    }
+                }
             } else {
                 $sftpName = '';
             }
@@ -133,6 +182,10 @@ class GameServerService
                 sleep(1);
             }
 
+            // Open the final public ports in the host firewall (UFW/firewalld) and
+            // close rules for any ports that were moved during this provisioning run.
+            $this->applyFirewall($server, $node, $agent, $previousPorts);
+
             $server->update([
                 'status' => 'running',
                 'install_status' => 'installed',
@@ -141,6 +194,12 @@ class GameServerService
                 'last_status_at' => now(),
                 'last_error' => null,
             ]);
+            $recordedPorts = [['container' => (int) $server->port, 'host' => (int) ($server->host_port ?: $server->port), 'protocol' => $template->protocol]];
+            foreach (($server->additional_ports ?? []) as $extra) {
+                if (is_array($extra) && ! empty($extra['port'])) {
+                    $recordedPorts[] = ['container' => (int) $extra['port'], 'host' => (int) ($extra['host_port'] ?? $extra['port']), 'protocol' => $extra['protocol'] ?? 'tcp'];
+                }
+            }
             Container::updateOrCreate(
                 ['node_id' => $node->id, 'name' => $containerName],
                 [
@@ -148,7 +207,7 @@ class GameServerService
                     'image' => $server->image,
                     'status' => 'running',
                     'state' => 'running',
-                    'ports' => array_merge([['container' => $server->port, 'host' => $server->host_port ?: $server->port, 'protocol' => $template->protocol]]),
+                    'ports' => $recordedPorts,
                     'last_seen_at' => now(),
                 ],
             );
@@ -279,6 +338,286 @@ class GameServerService
         ];
     }
 
+    /**
+     * Public ports this game server publishes on the node (primary protocol(s),
+     * extra ports such as RCON/query and the SFTP sidecar).
+     *
+     * @return array<int, array{port: int, protocol: string}>
+     */
+    public function firewallPorts(GameServer $server): array
+    {
+        $server->loadMissing('template');
+        $ports = [];
+        $add = function (int $port, string $protocol) use (&$ports): void {
+            if ($port < 1 || $port > 65535) {
+                return;
+            }
+            $protocols = $protocol === 'both' ? ['tcp', 'udp'] : [$protocol];
+            foreach ($protocols as $proto) {
+                $proto = in_array($proto, ['tcp', 'udp'], true) ? $proto : 'tcp';
+                $ports["{$port}/{$proto}"] = ['port' => $port, 'protocol' => $proto];
+            }
+        };
+
+        $add((int) ($server->host_port ?: $server->port), (string) ($server->template?->protocol ?: 'tcp'));
+        foreach (($server->additional_ports ?? []) as $extra) {
+            if (is_array($extra) && ! empty($extra['port'])) {
+                $add((int) ($extra['host_port'] ?? $extra['port']), (string) ($extra['protocol'] ?? 'tcp'));
+            }
+        }
+        if ($server->sftp_username && $server->sftp_password && $server->sftp_port) {
+            $add((int) $server->sftp_port, 'tcp');
+        }
+
+        return array_values($ports);
+    }
+
+    /**
+     * Open the server's current public ports in the node firewall and revoke
+     * rules for ports it no longer uses. Failures are logged and never fail
+     * provisioning because Docker publishing may still work without them.
+     *
+     * @param  array<int, array{port: int, protocol: string}>  $previousPorts
+     */
+    protected function applyFirewall(GameServer $server, Node $node, AgentClient $agent, array $previousPorts = []): void
+    {
+        $wanted = $this->firewallPorts($server);
+        $wantedKeys = [];
+        foreach ($wanted as $entry) {
+            $wantedKeys[$entry['port'].'/'.$entry['protocol']] = true;
+        }
+
+        $stale = [];
+        if ($previousPorts !== []) {
+            $used = $this->hostPorts->usedPorts($node, $server->id);
+            foreach ($previousPorts as $entry) {
+                $key = $entry['port'].'/'.$entry['protocol'];
+                if (isset($wantedKeys[$key]) || isset($stale[$key]) || isset($used[$entry['port']])) {
+                    continue;
+                }
+                $stale[$key] = $entry;
+            }
+        }
+
+        try {
+            if ($stale !== []) {
+                $agent->firewallRevoke(array_values($stale));
+            }
+            if ($wanted !== []) {
+                $result = $agent->firewallAllow($wanted);
+                if (is_array($result) && ($result['managed'] ?? true) === false) {
+                    Log::info('Host firewall not updated for game server', [
+                        'game_server_id' => $server->id,
+                        'ports' => array_keys($wantedKeys),
+                        'reason' => $result['message'] ?? null,
+                    ]);
+                }
+            }
+        } catch (\Throwable $e) {
+            Log::warning('Firewall update failed for game server', [
+                'game_server_id' => $server->id,
+                'ports' => array_map(fn (array $entry) => $entry['port'].'/'.$entry['protocol'], $wanted),
+                'error' => $e->getMessage(),
+            ]);
+            ActivityLogger::log('game.firewall_failed', "Could not update host firewall rules for {$server->name}: ".Str::limit($e->getMessage(), 200), $server);
+        }
+    }
+
+    protected function revokeFirewall(GameServer $server, Node $node, AgentClient $agent): void
+    {
+        $ports = $this->firewallPorts($server);
+        if ($ports === []) {
+            return;
+        }
+        $used = $this->hostPorts->usedPorts($node, $server->id);
+        $revoke = array_values(array_filter($ports, fn (array $entry) => ! isset($used[$entry['port']])));
+        if ($revoke === []) {
+            return;
+        }
+        try {
+            $agent->firewallRevoke($revoke);
+        } catch (\Throwable $e) {
+            Log::warning('Firewall revoke failed for game server', ['game_server_id' => $server->id, 'error' => $e->getMessage()]);
+        }
+    }
+
+    /** @return int[] Host ports the game container will bind. */
+    protected function gameHostPorts(GameServer $server): array
+    {
+        $ports = [(int) ($server->host_port ?: $server->port)];
+        foreach (($server->additional_ports ?? []) as $extra) {
+            if (is_array($extra) && ! empty($extra['port'])) {
+                $ports[] = (int) ($extra['host_port'] ?? $extra['port']);
+            }
+        }
+
+        return array_values(array_unique(array_filter($ports, fn (int $port) => $port > 0)));
+    }
+
+    /**
+     * If a port recorded for this server is already reserved in the panel or
+     * published by another container on the node, allocate a free replacement.
+     */
+    protected function ensureHostPortsAvailable(GameServer $server, Node $node): void
+    {
+        $ignored = [$this->containerNameFor($server), (string) $server->sftp_container_name];
+        $used = $this->hostPorts->merge(
+            $this->hostPorts->databasePorts($node, $server->id),
+            $this->hostPorts->liveContainerPorts($node, $ignored),
+        );
+        if ($used === []) {
+            return;
+        }
+        $conflicts = array_values(array_intersect($this->gameHostPorts($server), array_keys($used)));
+        if ($conflicts !== []) {
+            $this->reassignHostPorts($server, $node, $conflicts);
+        }
+    }
+
+    /**
+     * Replace the occupied host ports recorded on the server with freshly
+     * allocated free ports. When $ports is given, only those ports are moved.
+     *
+     * @param  int[]  $ports
+     * @return array<int, array{0: int, 1: int}> List of [old, new] port changes.
+     */
+    protected function reassignHostPorts(GameServer $server, Node $node, array $ports = []): array
+    {
+        $oldPrimary = (int) ($server->host_port ?: $server->port);
+        $extras = $server->additional_ports ?? [];
+        $oldExtras = [];
+        foreach ($extras as $index => $extra) {
+            if (is_array($extra) && ! empty($extra['port'])) {
+                $oldExtras[$index] = (int) ($extra['host_port'] ?? $extra['port']);
+            }
+        }
+
+        $current = array_values(array_unique(array_merge([$oldPrimary], array_values($oldExtras))));
+        $targets = $ports === [] ? $current : array_values(array_intersect($current, $ports));
+        if ($targets === []) {
+            return [];
+        }
+
+        // Reserve everything used elsewhere and every port the server currently
+        // holds so replacements always differ from the conflicting ports.
+        $ignored = [$this->containerNameFor($server), (string) $server->sftp_container_name];
+        $used = $this->hostPorts->merge(
+            $this->hostPorts->databasePorts($node, $server->id),
+            $this->hostPorts->liveContainerPorts($node, $ignored),
+            array_fill_keys($current, 'current server port'),
+            $server->sftp_port ? [(int) $server->sftp_port => 'current server SFTP port'] : [],
+        );
+
+        $changes = [];
+        $update = [];
+
+        if (in_array($oldPrimary, $targets, true)) {
+            try {
+                $newPrimary = $this->hostPorts->allocate($used, $oldPrimary);
+            } catch (OperationException $e) {
+                throw new OperationException('Unable to move the game server off occupied port '.$oldPrimary.': '.$e->getMessage());
+            }
+            $changes[] = [$oldPrimary, $newPrimary];
+            $update['host_port'] = $newPrimary;
+        }
+
+        $changedExtras = false;
+        foreach ($extras as $index => $extra) {
+            if (! isset($oldExtras[$index]) || ! in_array($oldExtras[$index], $targets, true)) {
+                continue;
+            }
+            try {
+                $newPort = $this->hostPorts->allocate($used, $oldExtras[$index]);
+            } catch (OperationException $e) {
+                throw new OperationException('Unable to move the game server off occupied port '.$oldExtras[$index].': '.$e->getMessage());
+            }
+            if ($newPort !== $oldExtras[$index]) {
+                $extras[$index]['host_port'] = $newPort;
+                $changes[] = [$oldExtras[$index], $newPort];
+                $changedExtras = true;
+            }
+        }
+        if ($changedExtras) {
+            $update['additional_ports'] = $extras;
+        }
+
+        if ($update !== []) {
+            $server->update($update);
+            ActivityLogger::log('game.ports_reassigned', "Game server {$server->name} moved to free public port(s) because its configured port was already in use", $server, [
+                'changes' => array_map(fn (array $change) => ['from' => $change[0], 'to' => $change[1]], $changes),
+            ]);
+        }
+
+        return $changes;
+    }
+
+    protected function ensureSftpPortAvailable(GameServer $server, Node $node): void
+    {
+        $sftpPort = (int) $server->sftp_port;
+        if ($sftpPort <= 0) {
+            return;
+        }
+        $ignored = [$this->containerNameFor($server), (string) $server->sftp_container_name];
+        $used = $this->hostPorts->merge(
+            $this->hostPorts->databasePorts($node, $server->id),
+            $this->hostPorts->liveContainerPorts($node, $ignored),
+        );
+        if (isset($used[$sftpPort])) {
+            $this->reassignSftpPort($server, $node);
+        }
+    }
+
+    protected function reassignSftpPort(GameServer $server, Node $node): bool
+    {
+        $old = (int) $server->sftp_port;
+        if ($old <= 0) {
+            return false;
+        }
+        $ignored = [$this->containerNameFor($server), (string) $server->sftp_container_name];
+        $used = $this->hostPorts->merge(
+            $this->hostPorts->databasePorts($node, $server->id),
+            $this->hostPorts->liveContainerPorts($node, $ignored),
+            array_fill_keys($this->gameHostPorts($server), 'game server port'),
+            [$old => 'current SFTP port'],
+        );
+        $new = $this->hostPorts->allocateSftp($used);
+        if ($new === $old) {
+            return false;
+        }
+        $server->update(['sftp_port' => $new]);
+        ActivityLogger::log('game.ports_reassigned', "Game server {$server->name} SFTP moved from occupied port {$old} to {$new}", $server, [
+            'changes' => [['from' => $old, 'to' => $new]],
+        ]);
+
+        return true;
+    }
+
+    protected function isPortConflict(AgentException $e): bool
+    {
+        if ($e->errorCode === 'port_conflict') {
+            return true;
+        }
+        $message = strtolower($e->getMessage());
+
+        return str_contains($message, 'port is already allocated')
+            || str_contains($message, 'address already in use')
+            || str_contains($message, 'ports are not available')
+            || str_contains($message, 'failed to set up container networking');
+    }
+
+    /** @return int[] */
+    protected function conflictPorts(string $message): array
+    {
+        if (! preg_match_all('/(?:0\.0\.0\.0|\[::\]|::):(\d{1,5})/', $message, $matches)) {
+            return [];
+        }
+
+        return array_values(array_unique(array_filter(
+            array_map('intval', $matches[1]),
+            fn (int $port) => $port >= 1 && $port <= 65535,
+        )));
+    }
+
     public function action(GameServer $server, string $action): GameServer
     {
         $node = $server->node;
@@ -299,6 +638,8 @@ class GameServerService
                     }
                 }
                 $server->update(['status' => 'running', 'last_status_at' => now()]);
+                // Ensure rules exist for servers created before firewall automation.
+                $this->applyFirewall($server, $node, $agent);
             } elseif ($action === 'stop') {
                 try {
                     $agent->containerAction($container, 'stop', 30);
@@ -330,6 +671,9 @@ class GameServerService
                 throw new OperationException('Unsupported game server action.');
             }
         } catch (AgentException $e) {
+            if ($this->isPortConflict($e)) {
+                throw new OperationException('The public port is already in use by another service on this node. Reinstall the game server to assign a free public port.');
+            }
             throw new OperationException($e->status === 404 ? 'The game server container does not exist. Run reinstall to recreate it.' : $e->getMessage());
         }
         ActivityLogger::log('game.'.$action, "Game server {$server->name}: {$action}", $server);
@@ -374,6 +718,7 @@ class GameServerService
                     throw new OperationException('Containers removed, but data volume deletion failed: '.$e->getMessage());
                 }
             }
+            $this->revokeFirewall($server, $node, $agent);
         }
         ActivityLogger::log('game.deleted', "Game server {$server->name} deleted", $server, ['volume_removed' => $removeVolume]);
         $server->delete();
@@ -402,6 +747,9 @@ class GameServerService
                 default => $server->install_status === 'installed' ? 'offline' : 'error',
             };
             $update = ['status' => $newStatus, 'last_status_at' => now()];
+            if ($newStatus !== 'running' && $server->status === 'starting') {
+                $update['last_error'] = $state === 'restarting' ? 'Container is restarting.' : null;
+            }
             if ($newStatus === 'running') {
                 $update['last_error'] = null;
                 $this->alerts->resolve('game_server_failed', $server);

@@ -16,7 +16,7 @@ Cloud Panel is private and self-hosted, but designed to production security stan
 
 ## Secrets at rest
 
-Laravel encrypted casts (`APP_KEY`) are used for: user 2FA secret/recovery codes; node agent tokens; project `source_token`, `registry_password`, `webhook_secret`; environment variable values; Cloudflare API tokens; SSH private keys; infrastructure provider credentials; database root and user passwords; game server SFTP passwords and environment; `ssl` none; settings webhook secret is stored in settings JSON (plaintext column) but never returned publicly — restrict DB access accordingly (or store via encrypted cast extension).
+Laravel encrypted casts (`APP_KEY`) are used for: user 2FA secret/recovery codes; node agent tokens; project `source_token`, `registry_password`, `webhook_secret`; environment variable values; Cloudflare API tokens; SSH private keys; infrastructure provider credentials; database root and user passwords; game server and project SFTP passwords and environment; domain Basic Auth users and custom SSL cert/key; notification settings (webhook URL/secret, Telegram bot token, Discord webhook URL) are encrypted at rest; `ssl` none. Secret settings are never returned publicly and configuration backup exports strip them.
 
 API resources hide secret fields; overview/detail responses mask secret env values; build logs never intentionally include env values, tokens or passwords. Activity logs never receive secret values. Cloudflare tokens are returned only as last four characters. Agent tokens are never logged in errors (agent errors include HTTP messages, not headers).
 
@@ -40,6 +40,7 @@ Configuration backup export strips secret values, tokens, env values, webhook se
 - User-defined `cloud-panel` bridge network provides DNS isolation; database ports are not published unless explicitly enabled.
 - The Docker socket is mounted only into the agent (and Traefik, read-only, for its Docker provider). It is never available to workloads, dashboard, API or browser.
 - Helper containers for file/backup operations are ephemeral, non-privileged, capability-restricted, networkless unless zip/unzip needs package installation, mount only the intended named volume and a dedicated staging volume, and are force-removed in `finally`.
+- The host-firewall helper used to open/close published game ports is ephemeral and tightly scoped: host networking, host root mounted at `/host`, only `NET_ADMIN`, `NET_RAW`, `SYS_CHROOT`, `DAC_OVERRIDE`, `CHOWN` and `FOWNER` capabilities, a fixed script with validated ports that runs the host's own UFW/firewalld, and force-removal immediately after the command finishes. Set `AGENT_FIREWALL_ENABLED=false` to disable it.
 - File access is confined to one workload's named Docker volume. Paths are normalized: no `..`, no absolute host paths, no NUL, reserved internal prefix blocked, names validated, `chmod` octal validated, symlinks in uploaded archives rejected, ZIP extraction rejects traversal entries and enforces entry/total-size limits. Command arguments are passed as positional parameters, never interpolated into shell strings. Host paths are never accepted from the browser.
 
 ## Command execution & SSRF

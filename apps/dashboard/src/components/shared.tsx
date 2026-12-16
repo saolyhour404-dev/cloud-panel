@@ -2,9 +2,9 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { AlertTriangle, Check, Copy, Inbox, RefreshCw, Sparkles, type LucideIcon } from 'lucide-react';
+import { AlertTriangle, Bot, Check, Copy, Inbox, RefreshCw, Sparkles, type LucideIcon } from 'lucide-react';
 import {
-  siDjango, siDocker, siFastapi, siFlask, siGo, siHtml5, siLaravel, siNextdotjs, siNodedotjs, siPhp, siPython, siReact,
+  siDjango, siDocker, siFastapi, siFlask, siGo, siHtml5, siLaravel, siNextdotjs, siNodedotjs, siPhp, siPython, siReact, siVuedotjs,
   type SimpleIcon,
 } from 'simple-icons';
 import { cn, getErrorMessage, type StatusTone } from '@cloud-panel/shared';
@@ -178,17 +178,7 @@ export function ConfirmDialog({
   );
 }
 
-export function NameConfirmDialog({
-  open,
-  onOpenChange,
-  title,
-  description,
-  expectedName,
-  confirmLabel,
-  onConfirm,
-  loading,
-  children,
-}: {
+export function NameConfirmDialog(props: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title: string;
@@ -199,12 +189,33 @@ export function NameConfirmDialog({
   loading?: boolean;
   children?: React.ReactNode;
 }) {
+  if (!props.open) return null;
+
+  return <NameConfirmDialogContent {...props} />;
+}
+
+function NameConfirmDialogContent({
+  onOpenChange,
+  title,
+  description,
+  expectedName,
+  confirmLabel,
+  onConfirm,
+  loading,
+  children,
+}: {
+  onOpenChange: (open: boolean) => void;
+  title: string;
+  description?: React.ReactNode;
+  expectedName: string;
+  confirmLabel: string;
+  onConfirm: () => unknown;
+  loading?: boolean;
+  children?: React.ReactNode;
+}) {
   const [value, setValue] = React.useState('');
-  React.useEffect(() => {
-    if (open) setValue('');
-  }, [open]);
   return (
-    <ConfirmDialog open={open} onOpenChange={onOpenChange} title={title} description={description} confirmLabel={confirmLabel} onConfirm={onConfirm} loading={loading} confirmDisabled={value !== expectedName}>
+    <ConfirmDialog open onOpenChange={onOpenChange} title={title} description={description} confirmLabel={confirmLabel} onConfirm={onConfirm} loading={loading} confirmDisabled={value !== expectedName}>
       <div className="space-y-3">
         {children}
         <p className="text-[13px] text-muted-foreground">
@@ -222,6 +233,7 @@ const RUNTIME_BRAND: Record<string, { icon: SimpleIcon; color: string }> = {
   node: { icon: siNodedotjs, color: '#5FA04E' },
   next: { icon: siNextdotjs, color: 'var(--foreground)' },
   react: { icon: siReact, color: '#61DAFB' },
+  vue: { icon: siVuedotjs, color: '#4FC08D' },
   python: { icon: siPython, color: '#4B8BBE' },
   django: { icon: siDjango, color: '#44B78B' },
   fastapi: { icon: siFastapi, color: '#12B8A6' },
@@ -234,8 +246,35 @@ const RUNTIME_BRAND: Record<string, { icon: SimpleIcon; color: string }> = {
   image: { icon: siDocker, color: '#6172FF' },
 };
 
+const BOT_RUNTIME_BRAND: Record<string, { color: string; label: string }> = {
+  telegram_bot_node: { color: '#2AABEE', label: 'Telegram bot (Node.js)' },
+  telegram_bot_python: { color: '#2AABEE', label: 'Telegram bot (Python)' },
+  discord_bot_node: { color: '#5865F2', label: 'Discord bot (Node.js)' },
+  discord_bot_python: { color: '#5865F2', label: 'Discord bot (Python)' },
+};
+
 /** Runtime mark with the official brand logo, tinted tile and accessible label. */
 export function RuntimeMark({ runtime, className }: { runtime: string; className?: string }) {
+  const botBrand = BOT_RUNTIME_BRAND[runtime];
+  if (botBrand) {
+    const color = botBrand.color;
+    return (
+      <span
+        role="img"
+        aria-label={`${botBrand.label} runtime`}
+        title={botBrand.label}
+        className={cn('flex size-10 shrink-0 items-center justify-center rounded-xl border', className)}
+        style={{
+          color,
+          borderColor: `color-mix(in srgb, ${color} 32%, var(--border))`,
+          background: `linear-gradient(140deg, color-mix(in srgb, ${color} 22%, var(--card)), color-mix(in srgb, ${color} 6%, var(--card)))`,
+          boxShadow: `inset 0 1px 0 0 color-mix(in srgb, #ffffff 10%, transparent), 0 8px 20px -14px ${color}`,
+        }}
+      >
+        <Bot className="size-[56%] shrink-0" />
+      </span>
+    );
+  }
   const brand = RUNTIME_BRAND[runtime];
   if (brand) {
     const color = brand.color;

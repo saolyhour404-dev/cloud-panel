@@ -95,8 +95,8 @@ class CloudflareService
         if ($name === '' || $name === '@') {
             $name = $zoneName;
         } elseif ($name === '*') {
-            $name = '*'.$zoneName;
-        } elseif (! str_ends_with($name, $zoneName)) {
+            $name = '*.'.$zoneName;
+        } elseif ($name !== $zoneName && ! str_ends_with($name, '.'.$zoneName)) {
             $name = $name.'.'.$zoneName;
         }
         if (strlen($name) > 253 || ! preg_match('/^(\*\.)?[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)+$/', $name)) {

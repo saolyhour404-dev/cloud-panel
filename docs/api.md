@@ -40,9 +40,9 @@ Rate limit: `POST /api/auth/login` 5 failed attempts/min per email+IP.
 | Method | Path | Description |
 |---|---|---|
 | GET | `/api/projects?page=&search=&status=&runtime=&node_id=` | Paginated list (with node, latest/active deployments, domains count, stats) |
-| POST | `/api/projects` | Create (JSON, or multipart with `source` ZIP for `zip`/`local`) |
-| GET | `/api/projects/{id}` | Detail incl. domains, env (masked), databases, stats, webhook_url |
-| PATCH | `/api/projects/{id}` | Update config/resources/source/build_config |
+| POST | `/api/projects` | Create (JSON, or multipart with `source` ZIP for `zip`/`local`). Accepts `addons: ["ffmpeg", "chromium", ...]` for generated bot/web-app runtimes |
+| GET | `/api/projects/{id}` | Detail incl. domains, env (masked), databases, stats, webhook_url, `addons` |
+| PATCH | `/api/projects/{id}` | Update config/resources/source/build_config/addons |
 | DELETE | `/api/projects/{id}?remove_volume=0\|1&force=0\|1` | Remove container (+ optional volume); blocked while deploying |
 | POST | `/api/projects/{id}/deploy` | Queue deployment → `202` deployment |
 | POST | `/api/projects/{id}/redeploy` | Same as deploy |
@@ -65,6 +65,12 @@ Base: `/api/projects/{id}/files` (and identical `/api/game-servers/{id}/files` f
 ### Deployments (global)
 
 `GET /api/deployments?status=&project_id=&search=&page=`
+
+### Project add-ons
+
+`GET /api/addons` lists the installable add-ons: `ffmpeg`, `aria2`, `imagemagick`, `chromium` (headless Chrome-compatible browser) and `firefox` (headless). Each entry includes `name`, `summary`, `description`, `binaries`, `env_variables`, `approx_size_mb` and `recommended_memory_mb`.
+
+Create or update a project with `addons: ["ffmpeg", "chromium"]`. Add-ons are normalized to catalog order, deduplicated and installed into the final stage of the generated Alpine/Debian runtime image on every deploy or rebuild. They are available for Node.js, Next.js, Python, Django, FastAPI, Flask, Laravel, PHP, Go, the Telegram/Discord bot presets and compatible custom runtime templates; `static`, `react`, `vue` and `dockerfile`/`docker_compose`/`image` projects reject non-empty `addons` with HTTP 422. See [addons.md](addons.md).
 
 ### Runtime templates
 
@@ -93,6 +99,23 @@ Base: `/api/projects/{id}/files` (and identical `/api/game-servers/{id}/files` f
 ### Game servers
 
 `GET /api/game-templates` · `POST /api/game-templates` · `PATCH|DELETE /api/game-templates/{id}` · `GET|POST /api/game-servers` · `GET|PATCH|DELETE /api/game-servers/{id}` (DELETE body `{confirm_name, remove_volume?}`) · `POST /api/game-servers/{id}/start|stop|restart|kill` · `POST /api/game-servers/{id}/reinstall {wipe?}` · `POST /api/game-servers/{id}/command {command}` · `GET /api/game-servers/{id}/logs` · `POST /api/game-servers/{id}/sftp/reveal` · files endpoints as above.
+
+### Modrinth (Minecraft plugins, mods & modpacks)
+
+Base: `/api/game-servers/{id}/modrinth`. All endpoints are admin-only and proxy the public Modrinth API v2 (`https://api.modrinth.com/v2`); downloads come only from the allowlisted Modrinth CDN and are hash-verified before being uploaded into the server volume.
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/context` | Detected server software (`loader`, `loader_label`), `kind` (`plugin`/`mod`), compatible Modrinth `loaders`, allowed `project_types`, `install_folder` (`plugins`/`mods`), `modpack` flag, detected `game_version` + `game_version_source` (`variable`/`logs`/`unknown`), recent release `game_versions`, `supported` + `reason` when the server type cannot load plugins/mods |
+| GET | `/search?query=&project_type=plugin\|mod\|modpack&game_version=&index=relevance\|downloads\|follows\|newest\|updated&offset=&limit=` | Search Modrinth with server-side facets (project type, loader categories for the detected server software, Minecraft version). `game_version=any` disables the version facet; omit it to use the detected version. Returns trimmed `hits`, `total_hits`, `offset`, `limit`, `filters` |
+| GET | `/projects/{projectIdOrSlug}?game_version=&project_type=` | Project details + versions filtered by the server's loaders and Minecraft version (`game_version=any` shows all versions). Returns `project`, `versions` (files + dependencies, no download URLs), `filters`, and `install` (`mode` `file`/`modpack`, `folder`, `allowed`, `compatible`, `reason`) |
+| POST | `/install` | Body `{version_id}` or `{project_id}`, optional `game_version`, `include_dependencies` (default `true`). Downloads the primary file, verifies SHA-512/SHA-1, uploads to `plugins/<file>` or `mods/<file>`, resolves required Modrinth dependencies recursively, replaces the previous file on updates. Returns `{installed: [...], warnings: [...], removed: [...], folder, restart_required, message}`. Rejects versions whose loaders do not match the server |
+| GET | `/installed?check_updates=1` | Lists files currently in the server's `plugins/` or `mods/` folder merged with Modrinth tracking rows; prunes stale rows; with `check_updates=1` adds `update_available` + `latest_version` for each tracked project |
+| POST | `/uninstall` | Body `{path}` (`plugins/<file>` or `mods/<file>` only). Deletes the file from the volume and its tracking row. Path traversal is rejected |
+| GET | `/modpacks` | Latest 10 modpack installations for the server (newest first) with `status`, `total_files`, `completed_files`, `current_step`, `summary`, `error`, truncated `log` |
+| POST | `/modpacks` | Body `{version_id}` of a `.mrpack` version. Validates modpack loader + detected Minecraft version, creates a queued installation record and dispatches `InstallModpackJob` (queue worker required) → `202`. Progress is polled via `GET /modpacks` |
+
+`game_version` accepts `any` or a version matching `[A-Za-z0-9][A-Za-z0-9._-]{0,31}` (for example `1.21.4`). Invalid project types for the detected server software return `422`.
 
 ### Containers
 

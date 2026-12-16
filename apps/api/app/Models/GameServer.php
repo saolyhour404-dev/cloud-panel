@@ -59,4 +59,14 @@ class GameServer extends Model
     {
         return $this->hasMany(Container::class);
     }
+
+    public function modrinthInstalls(): HasMany
+    {
+        return $this->hasMany(ModrinthInstall::class);
+    }
+
+    public function modpackInstalls(): HasMany
+    {
+        return $this->hasMany(GameServerModpackInstall::class);
+    }
 }

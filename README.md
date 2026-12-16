@@ -69,8 +69,13 @@ It is **not** a hosting business: there is no registration, billing, subscriptio
 - Full pipeline in `DeploymentService`: validate → fetch/extract source → detect framework → render runtime template → build isolated image on the agent → apply env/storage/limits/network → Traefik labels → start → health check → cut over → remove old container.
 - **Blue/green cutover:** the new container carries the same Traefik router labels; the old production container is only removed after the new one reports healthy. On failure the new container is removed, logs/error are preserved, the previous active deployment keeps serving and an alert is raised.
 - **Rollback** starts a new deployment from a previous successful image (kept on the node) with the same health-gated cutover.
-- Build logs are streamed into the deployment record during the job and displayed live in the UI/CLI.
-- Runtime templates are database rows (editable in Settings → Templates), seeded with Laravel, PHP, Node, Next.js, React, Python, Django, FastAPI, Flask, Go and Static. Placeholders allow version/port/build command customization. New custom templates can be added without backend changes.
+- Build logs are streamed live from the node agent into the deployment record while the image builds and displayed live in the UI/CLI.
+- **Runtime auto-detection:** inspects the source tree for Node/Next/Vite (npm, pnpm, yarn lockfiles), Laravel/PHP, Go, Django (WSGI module), FastAPI/Flask (module + app variable), plain Python entrypoints, Dockerfiles, static sites and `Procfile` `web:` commands. The detected install, build, entrypoint and start commands are written to the deployment log and project overview; `{{PORT}}` is resolved automatically. A `package.json` used only for asset tooling (for example Tailwind) does not turn a plain HTML or PHP site into a Node app.
+- **Static HTML & frontend hosting:** plain HTML/CSS/JS sites and built frontends (Vite, React, Vue, Svelte, Astro, Angular) are served by the bundled Nginx runtime with optional SPA fallback and clean URLs (`/about` → `about.html`). ZIP archives created on Windows with backslash folder separators and nested folders are extracted correctly, and a single top-level folder in an archive is unwrapped automatically.
+- **Background workers & bots:** Dedicated built-in runtime presets **Telegram bot (Node.js)**, **Discord bot (Node.js)**, **Telegram bot (Python)** and **Discord bot (Python)** host long-running bots with no HTTP server — pick the preset, upload/connect the bot source, add `BOT_TOKEN` / `DISCORD_TOKEN` under Environment variables and deploy (no domain needed). Auto-detect also recognizes bots from Python/Node dependencies and entrypoints (`bot.py`, `aiogram`, `discord.js`, `telegraf`, …). Instead of failing on the default `/` HTTP probe, the deployment verifies the process stays up without restarting; exits during startup fail fast with container logs and a token diagnostic (`TelegramUnauthorizedError` → check `BOT_TOKEN` in project env). Clear the health path manually for other worker processes; Compose services also receive a Docker health check when a health path is configured.
+- **Add-ons for bot & web app hosting:** select **FFmpeg**, **aria2**, **ImageMagick**, **Chromium (headless Chrome)** and/or **Firefox (headless)** in step 2 of the project wizard or later under **Settings → Add-ons & system packages** (also `--addons ffmpeg,chromium` in `cloudctl`). Add-ons are installed at image build time into the final Alpine (`apk`) or Debian (`apt`) runtime stage — no Dockerfile editing or manual shell commands needed — and reapplied on every deploy/rebuild. Chromium ships a Docker-safe launcher (`--no-sandbox --disable-dev-shm-usage`) and exports `CHROME_BIN`, `CHROMIUM_BIN`, `PUPPETEER_EXECUTABLE_PATH` and `PUPPETEER_SKIP_CHROMIUM_DOWNLOAD`; Firefox exports `FIREFOX_BIN` and `MOZ_HEADLESS=1`. Works for Node/Next.js bots and web apps (Puppeteer, whatsapp-web.js, Playwright Chromium), Python/Django/FastAPI/Flask apps, Laravel/PHP, Go and all bot presets. Static/React/Vue sites and Dockerfile/Compose/prebuilt-image projects manage their own packages. See [docs/addons.md](docs/addons.md).
+- **Faster repeat deploys:** dependency layers are cached (Composer installs from `composer.json`/lock only, Python installs from `requirements.txt` before copying source), local `vendor`/`node_modules`/`.venv` folders are excluded from the upload context, Docker build output streams while it runs, and health checks poll every second with fast-start intervals.
+- Runtime templates are database rows (editable in Settings → Templates), seeded with Laravel, PHP, Node, Next.js, React, Python, Django, FastAPI, Flask, Go, Static and the four Telegram/Discord bot presets (Node.js and Python). Placeholders allow version/port/build command customization. New custom templates can be added without backend changes.
 - **Selectable runtime versions (all real base images):**
   - Laravel — PHP 8.6, 8.5, 8.4, 8.3, 8.2 (default 8.5)
   - PHP — PHP 8.6, 8.5, 8.4, 8.3, 8.2, 8.1 (default 8.5)
@@ -84,6 +89,7 @@ It is **not** a hosting business: there is no registration, billing, subscriptio
 - Templates in `game_templates` (seeded, editable, extensible): Minecraft Java family, Bedrock, SA-MP, FiveM, Terraria, custom.
 - Each server: start/stop/restart/kill, live console (xterm.js + WebSocket), stdin command endpoint and quick commands, file manager, optional SFTP sidecar (`atmoz/sftp:alpine`) with its own credentials and port, persistent volume, backups/restore, logs, player counts through RCON where supported (`rcon-cli list` for itzg images), variables, startup override, CPU/RAM/disk limits.
 - Images: `itzg/minecraft-server:java25` (default; `java21` and `java17` also selectable), `itzg/minecraft-bedrock-server:latest`, `ghcr.io/pterodactyl/games:samp`, `spritsail/fivem:latest`, `ryshe/terraria:latest`. SA-MP/FiveM runtime images need your server files/license key — the UI explains this.
+- **Modrinth installer for Minecraft Java (plugins, mods & modpacks):** a dedicated **Plugins & Mods** tab on Minecraft Java servers talks to the public [Modrinth API v2](https://docs.modrinth.com/api/). The panel detects the server software and target Minecraft version, searches Modrinth with loader + game-version facets, lists compatible versions, downloads the chosen file, verifies its SHA-512/SHA-1 hash, and uploads it through the node agent directly into the server volume — `plugins/` for Paper/Purpur/Spigot/Bukkit/Folia/Velocity/Waterfall/BungeeCord servers and `mods/` for Fabric/Quilt/Forge/NeoForge servers. Required Modrinth dependencies are resolved and installed automatically; updating a project removes the previous file. The **Installed** view reads the real folder from the volume, tracks projects and versions (plus manually uploaded files), checks for newer compatible versions, updates in one click and removes files. **Modpacks (.mrpack)** can be browsed and installed with a queued background job with live progress/log: server-side files from `modrinth.index.json` are hash-verified and uploaded relative to the server root, then `overrides/` and `server-overrides/` are applied (`client-overrides/` and client-only files are skipped; unsafe paths are rejected). Downloads only come from an allowlisted Modrinth CDN host and all files stay confined to the server's volume. See [docs/games.md](docs/games.md#modrinth-install-plugins-mods--modpacks).
 
 ### Databases
 - PostgreSQL 17/16/15, MySQL 8.4/8.0, MariaDB 11.4/10.11, Redis 7.4/7.2.
@@ -116,8 +122,9 @@ It is **not** a hosting business: there is no registration, billing, subscriptio
 
 ### Monitoring, alerts, terminal & files
 - Overview, project/game/database stats, node metrics, historical charts (`15m`–`30d` bucketed server-side), container reconcile, application health/restart-loop checks, DB and game health refresh, alert dedupe/resolve/acknowledge, optional signed webhook notifications.
-- Secure xterm.js web terminal for project shells and game consoles via the WS gateway.
-- File manager with browsing, text editing, upload, ZIP upload/extract, download as ZIP, create folder, rename/move, chmod, delete; confined to the workload's named volume.
+- Secure xterm.js web terminal for project shells **and process consoles** (attach to container stdin/stdout) plus game consoles via the WS gateway.
+- File manager with browsing, text editing, multi-file drag-and-drop upload, ZIP upload/extract, download as ZIP, new file/folder, copy path, rename/move, chmod, delete; confined to the workload's named volume.
+- **Project SFTP drop folder:** enable an optional SFTP sidecar per project (auto-allocated port, generated credentials, reveal/rotate/disable, encrypted password). Uploads land directly in the project's persistent volume and appear in the file manager; the sidecar follows the project across deploy/start/stop/restart/delete.
 
 ### Security & account
 - Private admin-only login, no registration route, rate-limited login (5/min per email+IP), optional TOTP 2FA with QR code/recovery codes, HttpOnly encrypted session cookies + CSRF, session list/revoke, personal API tokens with abilities/expiry, password change revoking other sessions/tokens, CLI password reset (`php artisan cloud:user`).
@@ -259,6 +266,7 @@ cloud-panel/
 - [SSL certificates](docs/ssl.md)
 - [Backups & restore](docs/backups.md)
 - [Game servers](docs/games.md)
+- [Project add-ons (FFmpeg, aria2, ImageMagick, headless Chrome/Firefox)](docs/addons.md)
 - [CLI (cloudctl)](docs/cli.md)
 - [Security model](docs/security.md)
 - [Troubleshooting](docs/troubleshooting.md)
@@ -267,7 +275,7 @@ cloud-panel/
 ## Testing & verification
 
 ```bash
-cd apps/api && php artisan test                # 24 feature/unit tests (auth, 2FA, tokens, projects, SSRF, Traefik labels, ZIP-slip, runtime detection)
+cd apps/api && php artisan test                # feature/unit tests (auth, 2FA, tokens, projects, SSRF, Traefik labels, ZIP-slip, runtime detection, game servers, files, Modrinth installs & modpacks)
 pnpm --filter @cloud-panel/agent test         # 9 agent tests (HMAC signing, replay window, HTTP auth, validation)
 pnpm --filter @cloud-panel/agent typecheck
 pnpm --filter cloudctl typecheck

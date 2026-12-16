@@ -111,6 +111,24 @@ function sourceFiles(spec) {
       'package.json': jsPackage({ build: 'node build.js' }),
       'build.js': `const fs = require('fs'); fs.mkdirSync('dist', { recursive: true }); fs.writeFileSync('dist/index.html', '<!doctype html><html><body><h1>ok react ' + process.version + '</h1></body></html>'); console.log('vite build complete');`,
     };
+    case 'vue': return {
+      'package.json': JSON.stringify({
+        name: 'rt-vue-sample',
+        version: '1.0.0',
+        private: true,
+        dependencies: { vue: '^3.5.0' },
+        devDependencies: { vite: '^6.0.0', '@vitejs/plugin-vue': '^5.0.0' },
+        scripts: { build: 'node build.js' },
+      }, null, 2),
+      'build.js': `const fs = require('fs'); fs.mkdirSync('dist', { recursive: true }); fs.writeFileSync('dist/index.html', '<!doctype html><html><body><h1>ok vue ' + process.version + '</h1></body></html>'); console.log('vue vite build complete');`,
+    };
+    case 'telegram_bot_node': return {
+      'package.json': JSON.stringify({ name: 'rt-bot-node', version: '1.0.0', private: true, main: 'bot.js' }, null, 2),
+      'bot.js': `console.log('ok node bot started ' + process.version); setInterval(() => {}, 60000);`,
+    };
+    case 'telegram_bot_python': return {
+      'bot.py': `import time\nprint('ok python bot started', flush=True)\nwhile True:\n    time.sleep(60)\n`,
+    };
     case 'python': return { 'app.py': pythonApp };
     case 'fastapi': return {
       'main.py': `from fastapi import FastAPI\napp = FastAPI()\n@app.get("/")\ndef root():\n    return {"ok": True}\n`,
@@ -133,6 +151,8 @@ function sourceFiles(spec) {
       'public/index.php': phpApp,
       'artisan': `<?php echo "cloud panel laravel stub\\n";`,
       'composer.json': JSON.stringify({ name: 'rt/laravel-sample', type: 'project', require: { php: '^8.2', 'monolog/monolog': '^3.0' } }, null, 2),
+      'package.json': JSON.stringify({ name: 'rt-laravel-assets', private: true, scripts: { build: 'node build.js' } }, null, 2),
+      'build.js': `const fs = require('fs'); fs.mkdirSync('public/build', { recursive: true }); fs.writeFileSync('public/build/manifest.json', '{"app.js":{"file":"assets/app.js"}}'); console.log('laravel vite assets built');`,
     };
     case 'go': return {
       'go.mod': 'module example.com/rtgo\n\ngo 1.22\n',
@@ -152,6 +172,7 @@ add('static', null, 'core', 8080, '/');
 add('node', '24', 'core', 3000, '/');
 add('next', '24', 'core', 3000, '/');
 add('react', '24', 'core', 8080, '/');
+add('vue', '24', 'core', 8080, '/');
 add('python', '3.13', 'core', 8000, '/');
 add('django', '3.13', 'core', 8000, '/');
 add('fastapi', '3.13', 'core', 8000, '/docs');
@@ -159,16 +180,24 @@ add('flask', '3.13', 'core', 8000, '/');
 add('go', '1.27', 'core', 8080, '/');
 add('php', '8.5', 'core', 8080, '/');
 add('laravel', '8.5', 'core', 8080, '/up');
+add('telegram_bot_node', '24', 'core', 3000, '');
+add('telegram_bot_python', '3.13', 'core', 8000, '');
 
 // Full version matrices
 for (const v of ['26', '24', '22', '20', '18']) {
   add('node', v, 'node', 3000, '/');
   add('next', v, 'next', 3000, '/');
   add('react', v, 'react', 8080, '/');
+  add('vue', v, 'vue', 8080, '/');
 }
 for (const v of ['8.6', '8.5', '8.4', '8.3', '8.2', '8.1']) add('php', v, 'php', 8080, '/');
-for (const v of ['8.5', '8.4', '8.3', '8.2']) add('laravel', v, 'laravel', 8080, '/up');
+for (const v of ['8.6', '8.5', '8.4', '8.3', '8.2']) add('laravel', v, 'laravel', 8080, '/up');
 for (const v of ['3.15', '3.14', '3.13', '3.12', '3.11', '3.10']) add('python', v, 'python', 8000, '/');
+for (const runtime of ['django', 'fastapi', 'flask']) {
+  for (const v of ['3.15', '3.14', '3.13', '3.12', '3.11', '3.10']) {
+    add(runtime, v, runtime, 8000, runtime === 'fastapi' ? '/docs' : '/');
+  }
+}
 for (const v of ['1.27', '1.26', '1.25', '1.24', '1.23', '1.22']) add('go', v, 'go', 8080, '/');
 
 const wantAll = groups.includes('all');
@@ -215,7 +244,7 @@ async function main() {
         body: {
           name: `RT ${spec.runtime} ${spec.version ?? 'static'}`,
           description: `Runtime matrix verification (${label})`,
-          type: spec.runtime === 'static' || spec.runtime === 'react' ? 'static' : 'application',
+          type: ['static', 'react', 'vue'].includes(spec.runtime) ? 'static' : 'application',
           runtime: spec.runtime,
           runtime_version: spec.version,
           deployment_method: 'zip',

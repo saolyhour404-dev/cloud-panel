@@ -87,6 +87,24 @@ class ProjectApiTest extends TestCase
             ->assertStatus(422)->assertJsonValidationErrors('repo_url');
     }
 
+    public function test_runtime_bound_to_another_deployment_method_is_normalized_on_create(): void
+    {
+        Sanctum::actingAs($this->admin());
+        $response = $this->postJson('/api/projects', $this->validProject([
+            'deployment_method' => 'zip',
+            'runtime' => 'image',
+        ]));
+        $response->assertCreated()->assertJsonPath('data.runtime', 'auto');
+
+        $dockerfile = $this->postJson('/api/projects', $this->validProject([
+            'name' => 'Git With Stale Runtime',
+            'deployment_method' => 'git',
+            'repo_url' => 'https://example.com/app.git',
+            'runtime' => 'docker_compose',
+        ]));
+        $dockerfile->assertCreated()->assertJsonPath('data.runtime', 'auto');
+    }
+
     public function test_deploy_queues_an_async_job_on_healthy_node(): void
     {
         Queue::fake();

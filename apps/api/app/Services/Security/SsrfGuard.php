@@ -49,12 +49,48 @@ class SsrfGuard
             throw new OperationException('The host could not be resolved.');
         }
         foreach (array_unique($ips) as $ip) {
-            if (! filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
+            if (! self::isPublicIp($ip)) {
                 throw new OperationException('The URL resolves to a private, loopback or reserved address.');
             }
         }
 
         return $parts;
+    }
+
+    /**
+     * Check whether an IPv4/IPv6 address is globally routable (rejects private,
+     * reserved, loopback, link-local, ULA, and RFC 6598 CGNAT 100.64.0.0/10).
+     */
+    public static function isPublicIp(string $ip): bool
+    {
+        if (! filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
+            return false;
+        }
+        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+            $long = ip2long($ip);
+            if ($long === false) {
+                return false;
+            }
+            // Reject RFC 6598 Shared Address Space / CGNAT (100.64.0.0/10) — used by Tailscale & cloud VPCs.
+            $cgnatNet = ip2long('100.64.0.0');
+            $cgnatMask = ~((1 << (32 - 10)) - 1);
+            if (($long & $cgnatMask) === ($cgnatNet & $cgnatMask)) {
+                return false;
+            }
+        } elseif (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
+            $packed = @inet_pton($ip);
+            if ($packed === false || strlen($packed) !== 16) {
+                return false;
+            }
+            $firstByte = ord($packed[0]);
+            $secondByte = ord($packed[1]);
+            // Reject IPv6 ULA (fc00::/7), link-local (fe80::/10), multicast (ff00::/8).
+            if (($firstByte & 0xFE) === 0xFC || ($firstByte === 0xFE && ($secondByte & 0xC0) === 0x80) || $firstByte === 0xFF) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     public static function isPrivateHost(string $host): bool
@@ -64,15 +100,21 @@ class SsrfGuard
             return true;
         }
         if (filter_var($host, FILTER_VALIDATE_IP)) {
-            return ! filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE);
+            return ! self::isPublicIp($host);
         }
-        $ips = array_merge(@gethostbynamel($host) ?: [], array_map(fn ($r) => $r['ipv6'] ?? '', @dns_get_record($host, DNS_AAAA) ?: []));
-        foreach (array_filter($ips) as $ip) {
-            if (! filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
+        $ips = array_values(array_filter(array_merge(
+            @gethostbynamel($host) ?: [],
+            array_map(fn ($r) => $r['ipv6'] ?? '', @dns_get_record($host, DNS_AAAA) ?: []),
+        )));
+        if ($ips === []) {
+            return true;
+        }
+        foreach ($ips as $ip) {
+            if (! self::isPublicIp($ip)) {
                 return true;
             }
         }
 
-        return $ips === [];
+        return false;
     }
 }

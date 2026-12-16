@@ -15,12 +15,18 @@ class ProjectLifecycleService
     public function __construct(
         private readonly AlertService $alerts,
         private readonly DeploymentService $deployments,
+        private readonly ProjectSftpService $sftp,
     ) {}
 
     public function stop(Project $project): Project
     {
         $this->assertNotDeploying($project);
         if (in_array($project->status, ['draft', 'stopped'], true) || ! $project->activeDeployment) {
+            try {
+                $this->sftp->stop($project);
+            } catch (\Throwable) {
+                // The SFTP sidecar is optional.
+            }
             $project->update(['desired_state' => 'stopped', 'status' => $project->activeDeployment ? 'stopped' : $project->status]);
 
             return $project->fresh();
@@ -35,6 +41,11 @@ class ProjectLifecycleService
                     throw new OperationException('Unable to stop container: '.$e->getMessage());
                 }
             }
+        }
+        try {
+            $this->sftp->stop($project);
+        } catch (\Throwable) {
+            // The SFTP sidecar is optional.
         }
         $project->update(['status' => 'stopped', 'desired_state' => 'stopped']);
         Container::where('node_id', $project->node_id)->where('name', $container)->update(['status' => 'stopped', 'state' => 'exited']);
@@ -60,6 +71,12 @@ class ProjectLifecycleService
                 throw new OperationException('The active container no longer exists. Redeploy or roll back to restore the project.');
             }
             throw new OperationException('Unable to start container: '.$e->getMessage());
+        }
+        try {
+            $this->sftp->start($project);
+            $this->sftp->sync($project, $agent, $project->node);
+        } catch (\Throwable) {
+            // The SFTP sidecar is optional.
         }
         $project->update(['status' => 'running', 'desired_state' => 'running']);
         Container::where('node_id', $project->node_id)->where('name', $container)->update(['status' => 'running', 'state' => 'running']);
@@ -90,6 +107,12 @@ class ProjectLifecycleService
             }
             throw new OperationException('Unable to restart container: '.$e->getMessage());
         }
+        try {
+            $this->sftp->restart($project);
+            $this->sftp->sync($project, $agent, $project->node);
+        } catch (\Throwable) {
+            // The SFTP sidecar is optional.
+        }
         $project->update(['status' => 'running', 'desired_state' => 'running']);
         Container::where('node_id', $project->node_id)->where('name', $container)->update(['status' => 'running', 'state' => 'running']);
         ActivityLogger::log('project.restarted', "Project {$project->name} restarted", $project);
@@ -116,6 +139,7 @@ class ProjectLifecycleService
             }
             if ($node->isHealthy()) {
                 $agent = AgentClient::for($node);
+                $this->sftp->remove($project);
                 if ($container) {
                     try {
                         $agent->removeContainer($container, true);
@@ -156,7 +180,8 @@ class ProjectLifecycleService
         $name = $project->name;
         $id = $project->id;
         ActivityLogger::log('project.deleted', "Project {$name} deleted", $project, ['project_id' => $id, 'volume_removed' => $removeVolume, 'forced' => $force]);
-        $this->alerts->resolveByType('deployment_failed');
+        $this->alerts->resolve('deployment_failed', $project);
+        $this->alerts->resolve('healthcheck_failed', $project);
         $project->delete();
     }
 

@@ -8,7 +8,7 @@ import path from 'node:path';
 import Docker from 'dockerode';
 import tar from 'tar-stream';
 import type { AgentConfig } from './config.js';
-import { DockerOperationError, HttpError, NotFoundError, ValidationError, dockerErrorStatus, errorMessage } from './errors.js';
+import { DockerOperationError, HttpError, NotFoundError, ValidationError, dockerErrorStatus, errorMessage, isPortAllocationError } from './errors.js';
 
 export const MANAGED_LABEL = 'cloud-panel.managed';
 export const NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{1,127}$/;
@@ -85,6 +85,7 @@ export type BuildSpec = {
   labels?: Record<string, string>;
   noCache?: boolean;
   pull?: boolean;
+  onLog?: (line: string) => void;
 };
 
 export type BuildResult = { imageId: string; tag: string; logs: string };
@@ -212,18 +213,22 @@ export class DockerService {
       stdout.on('data', (chunk: Buffer) => out.push(chunk));
       stderr.on('data', (chunk: Buffer) => err.push(chunk));
       let pending = 2;
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(fallbackTimer);
+        resolve(Buffer.concat([...out, ...err]).toString('utf8'));
+      };
       const done = () => {
         pending -= 1;
-        if (pending === 0) {
-          const merged = [...out, ...err].map((b) => b.toString('utf8')).join('');
-          resolve(merged);
-        }
+        if (pending === 0) finish();
       };
       stdout.on('end', done);
       stderr.on('end', done);
       this.docker.modem.demuxStream(Readable.from(buffer), stdout, stderr);
       // Fallback in case demux emits no end events on empty streams.
-      setTimeout(() => resolve([...out, ...err].map((b) => b.toString('utf8')).join('')), 250);
+      const fallbackTimer = setTimeout(finish, 250);
     });
   }
 
@@ -259,6 +264,10 @@ export class DockerService {
 
   async ensureNetwork(name: string, labels: Record<string, string> = {}): Promise<string> {
     if (!NAME_PATTERN.test(name)) throw new ValidationError('Invalid network name');
+    const lower = name.toLowerCase();
+    if (lower === 'host' || lower === 'default' || lower.startsWith('container:')) {
+      throw new ValidationError('Host and container-shared network modes are not allowed');
+    }
     try {
       const network = await this.docker.getNetwork(name).inspect();
       if (!network.Attachable && network.Name === name) {
@@ -368,8 +377,8 @@ export class DockerService {
 
     const env = Object.entries(spec.env || {}).map(([key, value]) => `${key}=${value}`);
     const labels: Record<string, string> = {
-      [MANAGED_LABEL]: 'true',
       ...(spec.labels || {}),
+      [MANAGED_LABEL]: 'true',
     };
     if (spec.storageLimitMb) labels['cloud-panel.storage_limit_mb'] = String(spec.storageLimitMb);
 
@@ -457,7 +466,12 @@ export class DockerService {
       } catch {
         // keep original error
       }
-      throw new DockerOperationError(`Failed to start container ${spec.name}: ${errorMessage(error)}`, logs, 500);
+      const message = errorMessage(error);
+      if (isPortAllocationError(message)) {
+        // Tag the failure so the panel can move the workload to a free public port and retry.
+        throw new DockerOperationError(`Failed to start container ${spec.name}: ${message}`, logs, 409, undefined, 'port_conflict');
+      }
+      throw new DockerOperationError(`Failed to start container ${spec.name}: ${message}`, logs, 500);
     }
 
     return this.status(spec.name);
@@ -465,7 +479,17 @@ export class DockerService {
 
   async start(name: string): Promise<ContainerStatus> {
     const info = await this.inspect(name);
-    if (!info.State?.Running) await this.docker.getContainer(info.Id).start();
+    if (!info.State?.Running) {
+      try {
+        await this.docker.getContainer(info.Id).start();
+      } catch (error) {
+        const message = errorMessage(error);
+        if (isPortAllocationError(message)) {
+          throw new DockerOperationError(`Failed to start container ${name}: ${message}`, '', 409, undefined, 'port_conflict');
+        }
+        throw error;
+      }
+    }
     return this.status(name);
   }
 
@@ -524,20 +548,28 @@ export class DockerService {
     const stream = (await exec.start({ hijack: true, stdin: options.input !== undefined, Tty: false })) as NodeJS.ReadWriteStream;
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
+    const maxCaptureBytes = 10 * 1024 * 1024;
+    let outBytes = 0;
+    let errBytes = 0;
     const out = new PassThrough();
     const err = new PassThrough();
-    out.on('data', (chunk: Buffer) => stdout.push(chunk));
-    err.on('data', (chunk: Buffer) => stderr.push(chunk));
+    out.on('data', (chunk: Buffer) => {
+      if (outBytes < maxCaptureBytes) {
+        stdout.push(chunk);
+        outBytes += chunk.length;
+      }
+    });
+    err.on('data', (chunk: Buffer) => {
+      if (errBytes < maxCaptureBytes) {
+        stderr.push(chunk);
+        errBytes += chunk.length;
+      }
+    });
     this.docker.modem.demuxStream(stream, out, err);
-
-    if (options.input !== undefined) {
-      stream.write(options.input);
-      stream.end();
-    }
 
     const timeout = options.timeoutMs || 10 * 60 * 1000;
     let timer: NodeJS.Timeout;
-    await new Promise<void>((resolve, reject) => {
+    const completion = new Promise<void>((resolve, reject) => {
       timer = setTimeout(() => {
         try {
           (stream as unknown as { destroy?: () => void }).destroy?.();
@@ -564,6 +596,13 @@ export class DockerService {
       });
     });
 
+    if (options.input !== undefined) {
+      stream.write(options.input);
+      stream.end();
+    }
+
+    await completion;
+
     let exitCode = -1;
     for (let i = 0; i < 30; i += 1) {
       const infoExec = await exec.inspect();
@@ -588,6 +627,7 @@ export class DockerService {
     if (!info.Config?.OpenStdin) throw new HttpError(409, `Container ${name} was not started with an interactive stdin`, 'stdin_unavailable');
     const container = this.docker.getContainer(info.Id);
     const stream = (await container.attach({ stream: true, stdin: true, stdout: false, stderr: false, hijack: true })) as unknown as NodeJS.ReadWriteStream & { destroy?: () => void; end?: () => void };
+    stream.on('error', () => undefined);
     stream.write(input.endsWith('\n') ? input : `${input}\n`);
     await new Promise((resolve) => setTimeout(resolve, 150));
     try {
@@ -602,11 +642,29 @@ export class DockerService {
     const logs: string[] = [];
     const log = (line: string) => {
       if (line.trim() === '') return;
-      logs.push(line.endsWith('\n') ? line : `${line}\n`);
+      const normalized = line.endsWith('\n') ? line : `${line}\n`;
+      logs.push(normalized);
       if (logs.length > 4000) logs.splice(0, 1000);
+      try {
+        spec.onLog?.(normalized);
+      } catch {
+        // Log streaming callbacks must never interfere with the build itself.
+      }
     };
 
     const tarStream = createReadStream(spec.tarPath);
+    tarStream.on('error', () => undefined);
+    const buildCpus = this.config.buildCpuLimit;
+    const cpuOptions = buildCpus > 0
+      ? {
+          // Docker build API expects quota/period in microseconds. A quota of
+          // 100000 with a 100000 period equals one full CPU; lower shares keep
+          // the build at lower scheduling priority than live workloads.
+          cpuperiod: 100_000,
+          cpuquota: Math.max(10_000, Math.round(buildCpus * 100_000)),
+          cpushares: 512,
+        }
+      : {};
 
     let stream: NodeJS.ReadableStream;
     try {
@@ -614,13 +672,15 @@ export class DockerService {
         t: spec.tag,
         ...(spec.dockerfile ? { dockerfile: spec.dockerfile } : {}),
         buildargs: spec.buildArgs || {},
-        labels: { [MANAGED_LABEL]: 'true', ...(spec.labels || {}) },
+        labels: { ...(spec.labels || {}), [MANAGED_LABEL]: 'true' },
         nocache: Boolean(spec.noCache),
         pull: Boolean(spec.pull),
         rm: true,
         forcerm: true,
+        ...cpuOptions,
       })) as NodeJS.ReadableStream;
     } catch (error) {
+      tarStream.destroy();
       throw new DockerOperationError(`Docker build could not start: ${errorMessage(error)}`, '', dockerErrorStatus(error));
     }
 
@@ -631,6 +691,7 @@ export class DockerService {
         if (settled) return;
         settled = true;
         failureMessage = `Build timed out after ${Math.round(this.config.buildTimeoutMs / 60000)} minutes`;
+        tarStream.destroy();
         (stream as unknown as { destroy?: () => void }).destroy?.();
         resolve();
       }, this.config.buildTimeoutMs);
@@ -683,6 +744,88 @@ export class DockerService {
     } catch (error) {
       if (![404, 409].includes(dockerErrorStatus(error))) throw error;
     }
+  }
+
+  /**
+   * Prune unused Docker images, stopped containers, and build cache to reclaim
+   * VPS disk space safely (never removes named volumes or running containers).
+   */
+  async pruneSystem(all = false): Promise<{
+    reclaimed_bytes: number;
+    images_deleted: number;
+    containers_deleted: number;
+    builder_reclaimed_bytes: number;
+  }> {
+    let reclaimed = 0;
+    let imagesDeleted = 0;
+    let containersDeleted = 0;
+    let builderReclaimed = 0;
+
+    try {
+      const cRes = (await this.docker.pruneContainers()) as { ContainersDeleted?: string[] | null; SpaceReclaimed?: number };
+      containersDeleted = Array.isArray(cRes?.ContainersDeleted) ? cRes.ContainersDeleted.length : 0;
+      reclaimed += Number(cRes?.SpaceReclaimed || 0);
+    } catch {
+      // ignore if daemon returns empty
+    }
+
+    try {
+      const filters = all ? { dangling: ['false'] } : { dangling: ['true'] };
+      const iRes = (await this.docker.pruneImages({ filters })) as { ImagesDeleted?: unknown[] | null; SpaceReclaimed?: number };
+      imagesDeleted = Array.isArray(iRes?.ImagesDeleted) ? iRes.ImagesDeleted.length : 0;
+      reclaimed += Number(iRes?.SpaceReclaimed || 0);
+    } catch {
+      // ignore
+    }
+
+    try {
+      const bRes = await this.spawnCommand('docker', ['builder', 'prune', '-f', ...(all ? ['-a'] : [])], { timeoutMs: 120_000 });
+      const match = bRes.stdout.match(/Total reclaimed space:\s*([0-9.]+)\s*(B|kB|KB|MB|GB|TB)/i);
+      if (match) {
+        const val = Number.parseFloat(match[1]);
+        const unit = match[2].toUpperCase();
+        const mult: Record<string, number> = { B: 1, KB: 1000, MB: 1e6, GB: 1e9, TB: 1e12 };
+        builderReclaimed = Math.round(val * (mult[unit] || 1));
+        reclaimed += builderReclaimed;
+      }
+    } catch {
+      // docker CLI may not be installed inside minimal agent image; image/container prune still succeeded
+    }
+
+    return {
+      reclaimed_bytes: reclaimed,
+      images_deleted: imagesDeleted,
+      containers_deleted: containersDeleted,
+      builder_reclaimed_bytes: builderReclaimed,
+    };
+  }
+
+  async dockerDiskUsage(): Promise<{
+    images_bytes: number;
+    containers_bytes: number;
+    volumes_bytes: number;
+    build_cache_bytes: number;
+    total_bytes: number;
+  }> {
+    const df = (await this.docker.df()) as {
+      Images?: Array<{ Size?: number }>;
+      Containers?: Array<{ SizeRw?: number }>;
+      Volumes?: Array<{ UsageData?: { Size?: number } }>;
+      BuildCache?: Array<{ Size?: number }>;
+    };
+    const sum = <T>(arr: T[] | undefined, fn: (item: T) => number) =>
+      (Array.isArray(arr) ? arr : []).reduce((acc, item) => acc + Math.max(0, fn(item)), 0);
+    const imagesBytes = sum(df.Images, (i) => Number(i.Size || 0));
+    const containersBytes = sum(df.Containers, (c) => Number(c.SizeRw || 0));
+    const volumesBytes = sum(df.Volumes, (v) => Number(v.UsageData?.Size || 0));
+    const buildCacheBytes = sum(df.BuildCache, (b) => Number(b.Size || 0));
+    return {
+      images_bytes: imagesBytes,
+      containers_bytes: containersBytes,
+      volumes_bytes: volumesBytes,
+      build_cache_bytes: buildCacheBytes,
+      total_bytes: imagesBytes + containersBytes + volumesBytes + buildCacheBytes,
+    };
   }
 
   /**
@@ -773,16 +916,64 @@ export class DockerService {
     return { certificates };
   }
 
+  /**
+   * Build a minimal allowlisted environment for child `docker compose` invocations
+   * so agent secrets (such as AGENT_TOKEN) are never exposed to Compose variable
+   * interpolation and user project variables cannot hijack PATH/DOCKER_HOST/LD_PRELOAD.
+   */
+  private safeDockerCliEnv(): NodeJS.ProcessEnv {
+    const allowed = [
+      'PATH', 'HOME', 'DOCKER_HOST', 'DOCKER_CERT_PATH', 'DOCKER_TLS_VERIFY',
+      'USERPROFILE', 'SYSTEMROOT', 'COMSPEC', 'TEMP', 'TMP', 'APPDATA', 'LOCALAPPDATA',
+    ];
+    const clean: NodeJS.ProcessEnv = {};
+    for (const key of allowed) {
+      if (process.env[key] !== undefined) clean[key] = process.env[key];
+    }
+    return clean;
+  }
+
+  private assertSafeComposeYaml(content: string): void {
+    const blocked: Array<[RegExp, string]> = [
+      [/^\s*privileged\s*:\s*true\b/im, 'privileged containers are not allowed in Compose deployments'],
+      [/^\s*network_mode\s*:\s*["']?(host|container:)/im, 'host/container network_mode is not allowed in Compose deployments'],
+      [/^\s*pid\s*:\s*["']?host["']?\s*$/im, 'host PID namespace is not allowed in Compose deployments'],
+      [/^\s*ipc\s*:\s*["']?host["']?\s*$/im, 'host IPC namespace is not allowed in Compose deployments'],
+      [/^\s*cap_add\s*:/im, 'custom Linux capabilities (cap_add) are not allowed in Compose deployments'],
+      [/^\s*-\s*["']?(\/|~\/|\.\.\/|[A-Za-z]:\\)[^:\n]+:/m, 'host filesystem bind mounts are not allowed in Compose deployments'],
+    ];
+    for (const [pattern, message] of blocked) {
+      if (pattern.test(content)) throw new ValidationError(message);
+    }
+  }
+
   async composeUp(projectName: string, filesDir: string, composeFile: string, overrideContent: string, env: Record<string, string>): Promise<{ containers: ContainerStatus[]; logs: string }> {
     if (!/^[a-z0-9][a-z0-9_-]{1,40}$/.test(projectName)) throw new ValidationError('Invalid compose project name');
-    const overridePath = path.join(filesDir, 'cloud-panel.override.yml');
+    const resolvedDir = await fs.realpath(filesDir);
+    const resolvedCompose = await fs.realpath(path.join(resolvedDir, composeFile)).catch(() => {
+      throw new ValidationError('Compose file was not found in the archive');
+    });
+    if (!resolvedCompose.startsWith(resolvedDir + path.sep)) {
+      throw new ValidationError('Compose file path escapes project directory');
+    }
+    const composeRaw = await fs.readFile(resolvedCompose, 'utf8');
+    this.assertSafeComposeYaml(composeRaw);
+
+    const overridePath = path.join(resolvedDir, 'cloud-panel.override.yml');
+    const envFilePath = path.join(resolvedDir, '.cloud-panel.env');
     await fs.writeFile(overridePath, overrideContent, 'utf8');
-    const args = ['compose', '-p', projectName, '-f', path.join(filesDir, composeFile), '-f', overridePath, '--env-file', '/dev/null', 'up', '-d', '--build', '--remove-orphans'];
-    const result = await this.spawnCommand('docker', args, { cwd: filesDir, env: { ...process.env, ...env }, timeoutMs: 30 * 60 * 1000 });
+    const envLines = Object.entries(env)
+      .filter(([k]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k))
+      .map(([k, v]) => `${k}=${String(v).replace(/[\r\n]/g, '')}`);
+    await fs.writeFile(envFilePath, envLines.join('\n') + (envLines.length ? '\n' : ''), { mode: 0o600 });
+
+    const cliEnv = this.safeDockerCliEnv();
+    const args = ['compose', '-p', projectName, '-f', resolvedCompose, '-f', overridePath, '--env-file', envFilePath, 'up', '-d', '--build', '--remove-orphans'];
+    const result = await this.spawnCommand('docker', args, { cwd: resolvedDir, env: cliEnv, timeoutMs: 30 * 60 * 1000 });
     if (result.code !== 0) {
       throw new DockerOperationError(`Docker Compose failed: ${result.stderr || result.stdout || 'unknown error'}`, `${result.stdout}\n${result.stderr}`, 422);
     }
-    const ps = await this.spawnCommand('docker', ['compose', '-p', projectName, '-f', path.join(filesDir, composeFile), '-f', overridePath, 'ps', '--format', 'json'], { cwd: filesDir, env: { ...process.env, ...env } });
+    const ps = await this.spawnCommand('docker', ['compose', '-p', projectName, '-f', resolvedCompose, '-f', overridePath, '--env-file', envFilePath, 'ps', '--format', 'json'], { cwd: resolvedDir, env: cliEnv });
     const statuses: ContainerStatus[] = [];
     for (const line of ps.stdout.split('\n')) {
       const trimmed = line.trim();
@@ -804,7 +995,16 @@ export class DockerService {
   }
 
   async composeDown(projectName: string, filesDir: string, composeFile: string): Promise<void> {
-    const result = await this.spawnCommand('docker', ['compose', '-p', projectName, '-f', path.join(filesDir, composeFile), 'down', '--remove-orphans'], { cwd: filesDir, timeoutMs: 120_000 });
+    if (!/^[a-z0-9][a-z0-9_-]{1,40}$/.test(projectName)) throw new ValidationError('Invalid compose project name');
+    if (!/^[a-zA-Z0-9_./-]{1,200}$/.test(composeFile) || composeFile.includes('..') || path.isAbsolute(composeFile)) {
+      throw new ValidationError('Invalid compose file path');
+    }
+    const resolvedDir = await fs.realpath(filesDir);
+    const resolvedCompose = await fs.realpath(path.join(resolvedDir, composeFile));
+    if (!resolvedCompose.startsWith(resolvedDir + path.sep)) {
+      throw new ValidationError('Compose file path escapes project directory');
+    }
+    const result = await this.spawnCommand('docker', ['compose', '-p', projectName, '-f', resolvedCompose, 'down', '--remove-orphans'], { cwd: resolvedDir, env: this.safeDockerCliEnv(), timeoutMs: 120_000 });
     if (result.code !== 0) throw new DockerOperationError(`Docker Compose down failed: ${result.stderr || result.stdout}`, result.stderr);
   }
 

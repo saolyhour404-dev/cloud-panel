@@ -45,7 +45,10 @@ cloudctl deploy --project myapp       # explicit project name, slug or id
 cloudctl deploy --project myapp --dir ./dist
 cloudctl deploy --project myapp --include-env   # explicitly upload .env files
 cloudctl deploy --project myapp --detach        # queue and return immediately
+cloudctl deploy --project myapp --addons ffmpeg,chromium   # install image add-ons (empty: --addons "")
 ```
+
+`--addons` accepts a comma-separated list of `ffmpeg`, `aria2`, `imagemagick`, `chromium` and `firefox`. Add-ons are saved on the project before deploying and are baked into the generated runtime image; they are available for bot and server runtimes (not static/React/Vue sites, Dockerfile/Compose projects or prebuilt images).
 
 What happens:
 
@@ -59,7 +62,7 @@ What happens:
 4. A deployment is queued (`POST /api/projects/{id}/deploy`) and the CLI streams build steps + logs every 2 seconds until `success`/`failed`/`cancelled`.
 5. Exit code is `0` on a live deployment, `1` on failure (logs are still printed).
 
-If no project matches and `--project` is omitted, `cloudctl` creates a `local` project using a simple client-side runtime guess from the folder (Next/React/Node, Laravel/PHP, Go, Django, FastAPI, static) with a matching default port and health path. For precise control (custom start command, resources, env, domains), create/configure the project in the dashboard first.
+If no project matches and `--project` is omitted, `cloudctl` creates a `local` project using a simple client-side runtime guess from the folder (Next/React/Vue/Node, Laravel/PHP, Go, Django, FastAPI, static) with a matching default port and health path. Telegram and Discord bots are detected as their bot presets with no HTTP health check and lightweight default limits. For precise control (custom start command, resources, env, domains), create/configure the project in the dashboard first.
 
 ## Other commands
 

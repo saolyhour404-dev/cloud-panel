@@ -68,7 +68,11 @@ export function TerminalPane({ target, mode = 'shell', className, heightClass = 
       term.open(containerRef.current);
       termRef.current = term;
       fitRef.current = fit;
-      fit.fit();
+      try {
+        fit.fit();
+      } catch {
+        // container may briefly have zero dimensions during tab mount
+      }
       term.writeln('\x1b[38;5;141mCloud Panel terminal\x1b[0m \x1b[90m— requesting a secure single-use session…\x1b[0m');
 
       try {

@@ -2,6 +2,8 @@
 
 namespace App\Services;
 
+use Illuminate\Support\Facades\Cache;
+
 class TotpService
 {
     private const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
@@ -18,8 +20,12 @@ class TotpService
         return 'otpauth://totp/'.$label.'?secret='.$secret.'&issuer='.rawurlencode($issuer).'&algorithm=SHA1&digits=6&period=30';
     }
 
-    /** Verify a 6-digit TOTP code with a +/- 1 step window to tolerate clock drift. */
-    public function verify(string $secret, string $code, int $window = 1, ?int $timestamp = null): bool
+    /**
+     * Verify a 6-digit TOTP code with a +/- 1 step window to tolerate clock drift.
+     * When $replayKey is provided (e.g. user ID), the matched time step is marked
+     * consumed in cache for 120 seconds so the same code cannot be replayed.
+     */
+    public function verify(string $secret, string $code, int $window = 1, ?int $timestamp = null, ?string $replayKey = null): bool
     {
         $code = preg_replace('/\s+/', '', $code) ?? '';
         if (! preg_match('/^\d{6}$/', $code)) {
@@ -31,7 +37,15 @@ class TotpService
         }
         $counter = intdiv($timestamp ?? time(), 30);
         for ($offset = -$window; $offset <= $window; $offset++) {
-            if (hash_equals($this->hotp($key, $counter + $offset), $code)) {
+            $step = $counter + $offset;
+            if (hash_equals($this->hotp($key, $step), $code)) {
+                if ($replayKey !== null) {
+                    $cacheKey = 'totp_used:'.$replayKey.':'.$step;
+                    if (! Cache::add($cacheKey, 1, now()->addSeconds(120))) {
+                        return false;
+                    }
+                }
+
                 return true;
             }
         }

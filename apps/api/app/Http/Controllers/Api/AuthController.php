@@ -102,7 +102,7 @@ class AuthController extends Controller
 
     protected function verifySecondFactor(User $user, string $code): bool
     {
-        if ($this->totp->verify((string) $user->two_factor_secret, $code)) {
+        if ($this->totp->verify((string) $user->two_factor_secret, $code, 1, null, (string) $user->id)) {
             return true;
         }
         $codes = $user->two_factor_recovery_codes ?? [];
@@ -179,9 +179,10 @@ class AuthController extends Controller
             DB::table('sessions')->where('user_id', $user->id)->where('id', '!=', $sessionId)->delete();
         }
         $currentToken = $user->currentAccessToken();
-        if ($currentToken instanceof PersonalAccessToken) {
+        if ($currentToken instanceof PersonalAccessToken && $currentToken->exists) {
             $user->tokens()->where('id', '!=', $currentToken->id)->delete();
-        } elseif (! $currentToken) {
+        } else {
+            // Cookie SPA sessions return a TransientToken (truthy), so revoke all personal access tokens.
             $user->tokens()->delete();
         }
         ActivityLogger::log('auth.password_changed', 'Password changed', $user, [], $user);
@@ -213,7 +214,7 @@ class AuthController extends Controller
         if (! $user->two_factor_secret || $user->hasTwoFactorEnabled()) {
             throw ValidationException::withMessages(['code' => ['Start two-factor setup before enabling it.']]);
         }
-        if (! $this->totp->verify((string) $user->two_factor_secret, $data['code'])) {
+        if (! $this->totp->verify((string) $user->two_factor_secret, $data['code'], 1, null, 'enable:'.$user->id)) {
             throw ValidationException::withMessages(['code' => ['The authentication code is invalid. Check your device clock and try again.']]);
         }
         $user->forceFill(['two_factor_confirmed_at' => now()])->save();

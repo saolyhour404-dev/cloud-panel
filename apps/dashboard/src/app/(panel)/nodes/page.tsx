@@ -122,16 +122,17 @@ export default function NodesPage() {
 }
 
 function NodeDialog({ open, node, onOpenChange, onSaved }: { open: boolean; node?: Node; onOpenChange: (open: boolean) => void; onSaved: () => void }) {
-  const [form, setForm] = React.useState({ name: '', agent_url: '', agent_token: '', location: '', roles: ['web', 'game', 'database', 'general'] as NodeRole[], public_ip: '', is_local: false, maintenance_mode: false });
-  const [saving, setSaving] = React.useState(false);
+  if (!open) return null;
 
-  React.useEffect(() => {
-    if (!open) return;
-    setForm({
-      name: node?.name || '', agent_url: node?.agent_url || 'http://agent:9090', agent_token: '', location: node?.location || '',
-      roles: (node?.roles as NodeRole[]) || ['web', 'game', 'database', 'general'], public_ip: String(node?.labels?.public_ip || ''), is_local: Boolean(node?.is_local), maintenance_mode: Boolean(node?.maintenance_mode),
-    });
-  }, [open, node]);
+  return <NodeDialogContent node={node} onOpenChange={onOpenChange} onSaved={onSaved} />;
+}
+
+function NodeDialogContent({ node, onOpenChange, onSaved }: { node?: Node; onOpenChange: (open: boolean) => void; onSaved: () => void }) {
+  const [form, setForm] = React.useState(() => ({
+    name: node?.name || '', agent_url: node?.agent_url || 'http://agent:9090', agent_token: '', location: node?.location || '',
+    roles: (node?.roles as NodeRole[]) || ['web', 'game', 'database', 'general'], public_ip: String(node?.labels?.public_ip || ''), is_local: Boolean(node?.is_local), maintenance_mode: Boolean(node?.maintenance_mode),
+  }));
+  const [saving, setSaving] = React.useState(false);
 
   const toggleRole = (role: NodeRole) => setForm((f) => ({ ...f, roles: f.roles.includes(role) ? f.roles.filter((r) => r !== role) : [...f.roles, role] }));
 
@@ -149,7 +150,7 @@ function NodeDialog({ open, node, onOpenChange, onSaved }: { open: boolean; node
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open onOpenChange={onOpenChange}>
       <DialogContent size="lg">
         <DialogHeader><DialogTitle>{node ? `Edit ${node.name}` : 'Add a node'}</DialogTitle><DialogDescription>The agent should only be reachable over your private network or a VPN. It authenticates every request with HMAC-SHA256 using the shared token.</DialogDescription></DialogHeader>
         <DialogBody className="space-y-4">

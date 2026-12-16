@@ -15,13 +15,14 @@ class Project extends Model
     protected $fillable = [
         'name', 'slug', 'description', 'type', 'runtime', 'runtime_version', 'deployment_method',
         'repo_url', 'repo_branch', 'image', 'source_token', 'registry_password', 'source_archive_path', 'build_config', 'start_command',
-        'working_directory', 'port', 'health_path', 'health_check_grace_seconds', 'cpu_limit',
+        'working_directory', 'port', 'host_port', 'health_path', 'health_check_grace_seconds', 'cpu_limit',
         'memory_limit_mb', 'storage_limit_mb', 'status', 'desired_state', 'node_id', 'active_deployment_id',
         'compose_service', 'compose_directory', 'auto_deploy', 'webhook_secret', 'backup_schedule',
-        'backup_retention_days', 'detected_meta',
+        'backup_retention_days', 'detected_meta', 'addons',
+        'sftp_username', 'sftp_password', 'sftp_port', 'sftp_container_name',
     ];
 
-    protected $hidden = ['source_token', 'webhook_secret', 'registry_password', 'compose_directory'];
+    protected $hidden = ['source_token', 'webhook_secret', 'registry_password', 'compose_directory', 'sftp_password'];
 
     protected function casts(): array
     {
@@ -29,10 +30,14 @@ class Project extends Model
             'source_token' => 'encrypted',
             'registry_password' => 'encrypted',
             'webhook_secret' => 'encrypted',
+            'sftp_password' => 'encrypted',
             'build_config' => 'array',
             'detected_meta' => 'array',
+            'addons' => 'array',
             'cpu_limit' => 'float',
             'port' => 'integer',
+            'host_port' => 'integer',
+            'sftp_port' => 'integer',
             'health_check_grace_seconds' => 'integer',
             'memory_limit_mb' => 'integer',
             'storage_limit_mb' => 'integer',
@@ -100,8 +105,22 @@ class Project extends Model
         if (array_key_exists('build_config', $array) && ($array['build_config'] === [] || $array['build_config'] === null)) {
             $array['build_config'] = new \stdClass();
         }
+        if (! array_key_exists('addons', $array) || ! is_array($array['addons'])) {
+            $array['addons'] = [];
+        }
 
         return $array;
+    }
+
+    /** @return list<string> Normalized add-on ids selected for this project. */
+    public function addonIds(): array
+    {
+        $addons = $this->addons;
+        if (! is_array($addons)) {
+            $addons = [];
+        }
+
+        return \App\Services\AddonService::normalize($addons);
     }
 
     public function volumeName(): string

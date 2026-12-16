@@ -35,7 +35,9 @@ return Application::configure(basePath: dirname(__DIR__))
         });
         $exceptions->render(function (\App\Services\Agent\AgentException $e, Request $request) {
             if ($request->is('api/*')) {
-                $status = $e->status === 422 || $e->status === 413 || $e->status === 409 ? $e->status : 502;
+                // Preserve client-side 4xx outcomes (missing files, validation, conflicts, size limits)
+                // instead of masking them as gateway 502 errors.
+                $status = in_array($e->status, [400, 403, 404, 409, 413, 422], true) ? $e->status : 502;
 
                 return response()->json([
                     'message' => $e->getMessage(),

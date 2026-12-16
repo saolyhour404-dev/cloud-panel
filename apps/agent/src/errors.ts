@@ -15,11 +15,22 @@ export class HttpError extends Error {
 export class DockerOperationError extends HttpError {
   logs: string;
 
-  constructor(message: string, logs = '', status = 500, details?: unknown) {
-    super(status, message, 'docker_error', details);
+  constructor(message: string, logs = '', status = 500, details?: unknown, code = 'docker_error') {
+    super(status, message, code, details);
     this.name = 'DockerOperationError';
     this.logs = logs;
   }
+}
+
+/** Docker reports a busy public port in a few different phrasings depending on the engine version. */
+export function isPortAllocationError(message: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    lower.includes('port is already allocated') ||
+    lower.includes('address already in use') ||
+    lower.includes('ports are not available') ||
+    lower.includes('failed to set up container networking')
+  );
 }
 
 export class ValidationError extends HttpError {

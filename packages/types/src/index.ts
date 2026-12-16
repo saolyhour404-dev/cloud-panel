@@ -46,6 +46,21 @@ export type ProjectStatus =
 
 export type ProjectType = 'application' | 'static' | 'game' | 'database' | 'custom';
 
+export type AddonId = 'ffmpeg' | 'aria2' | 'imagemagick' | 'chromium' | 'firefox';
+
+export type Addon = {
+  id: AddonId;
+  name: string;
+  category: string;
+  icon: string;
+  summary: string;
+  description: string;
+  binaries: string[];
+  env_variables: string[];
+  approx_size_mb: number;
+  recommended_memory_mb: number | null;
+};
+
 export type DeploymentMethod =
   | 'github'
   | 'gitlab'
@@ -69,9 +84,13 @@ export type Project = {
   repo_branch: string | null;
   image: string | null;
   build_config: BuildConfig;
+  addons: AddonId[];
   start_command: string | null;
   working_directory: string | null;
   port: number;
+  host_port: number | null;
+  public_host?: string | null;
+  direct_url?: string | null;
   health_path: string | null;
   health_check_grace_seconds: number;
   auto_deploy: boolean;
@@ -89,12 +108,35 @@ export type Project = {
   active_deployment_id: string | null;
   active_deployment?: Deployment | null;
   latest_deployment?: Deployment | null;
+  detected_meta?: DetectedRuntimeMeta | null;
+  sftp_enabled?: boolean;
+  sftp_username?: string | null;
+  sftp_port?: number | null;
+  sftp_container_name?: string | null;
   domains?: Domain[];
   environment_variables?: EnvironmentVariable[];
   databases?: DatabaseInstance[];
   created_at: ISODate;
   updated_at: ISODate;
   stats?: ContainerStats | null;
+};
+
+export type DetectedRuntimeMeta = {
+  runtime?: string;
+  framework?: string | null;
+  package_manager?: string | null;
+  install_command?: string | null;
+  build_command?: string | null;
+  start_command?: string | null;
+  effective_start_command?: string | null;
+  output_directory?: string | null;
+  entrypoint?: string | null;
+  default_port?: number | null;
+  default_version?: string | null;
+  health_path?: string | null;
+  is_worker?: boolean;
+  detected_files?: string[];
+  [key: string]: unknown;
 };
 
 export type BuildConfig = {
@@ -158,7 +200,7 @@ export type RuntimeTemplate = {
   id: number;
   slug: string;
   name: string;
-  category: 'application' | 'static' | 'database' | 'game' | 'custom';
+  category: 'application' | 'bot' | 'static' | 'database' | 'game' | 'custom';
   description: string | null;
   icon: string | null;
   dockerfile: string | null;
@@ -261,6 +303,13 @@ export type Domain = {
   path_prefix: string | null;
   custom_headers: Record<string, string>;
   websocket: boolean;
+  basic_auth_enabled?: boolean;
+  basic_auth_configured?: boolean;
+  rate_limit_avg?: number | null;
+  rate_limit_burst?: number | null;
+  ip_allowlist?: string[] | null;
+  compression_enabled?: boolean;
+  has_custom_ssl?: boolean;
   health_path: string | null;
   verification_token: string | null;
   verified_at: ISODate | null;
@@ -305,6 +354,25 @@ export type SslCertificate = {
   days_remaining: number | null;
   last_checked_at: ISODate | null;
   error_message: string | null;
+};
+
+export type LiveSslCheck = {
+  host?: string;
+  reachable: boolean;
+  valid: boolean;
+  trusted?: boolean;
+  self_signed: boolean;
+  issuer: string | null;
+  subject: string | null;
+  sans: string[];
+  valid_from: ISODate | null;
+  valid_to: ISODate | null;
+  days_remaining: number | null;
+  hostname_matches: boolean;
+  http_redirects_to_https: boolean | null;
+  protocol?: string | null;
+  error: string | null;
+  checked_at: ISODate;
 };
 
 export type CloudflareAccount = {
@@ -396,6 +464,222 @@ export type GameServer = {
   last_status_at: ISODate | null;
   created_at: ISODate;
   stats?: ContainerStats | null;
+};
+
+// ---- Modrinth (Minecraft plugins, mods & modpacks) ------------------------
+
+export type ModrinthProjectType = 'plugin' | 'mod' | 'modpack';
+
+export type ModrinthContext = {
+  minecraft_java: boolean;
+  supported: boolean;
+  reason: string | null;
+  type: string | null;
+  loader: string | null;
+  loader_label: string | null;
+  kind: 'plugin' | 'mod' | null;
+  loaders: string[];
+  project_types: ModrinthProjectType[];
+  default_project_type: 'plugin' | 'mod' | null;
+  install_folder: 'plugins' | 'mods' | null;
+  modpack: boolean;
+  game_version: string | null;
+  game_version_source: 'variable' | 'logs' | 'unknown';
+  note: string | null;
+  game_versions: string[];
+  folders: string[];
+  api?: string;
+};
+
+export type ModrinthSearchHit = {
+  project_id: string;
+  slug: string | null;
+  title: string;
+  description: string;
+  author: string;
+  icon_url: string | null;
+  downloads: number;
+  follows: number;
+  categories: string[];
+  project_type: ModrinthProjectType;
+  date_modified: string | null;
+  license: string | null;
+};
+
+export type ModrinthSearchResponse = {
+  hits: ModrinthSearchHit[];
+  total_hits: number;
+  offset: number;
+  limit: number;
+  filters: {
+    query: string;
+    project_type: ModrinthProjectType;
+    loader: string;
+    loaders: string[];
+    game_version: string | null;
+    index: string;
+  };
+};
+
+export type ModrinthVersionFile = {
+  id: string | null;
+  filename: string;
+  primary: boolean;
+  size: number;
+  hashes: { sha1: string | null; sha512: string | null };
+};
+
+export type ModrinthDependency = {
+  version_id: string | null;
+  project_id: string | null;
+  dependency_type: 'required' | 'optional' | 'incompatible' | 'embedded' | string;
+};
+
+export type ModrinthVersion = {
+  id: string;
+  name: string;
+  version_number: string;
+  version_type: 'release' | 'beta' | 'alpha' | string;
+  game_versions: string[];
+  loaders: string[];
+  date_published: string | null;
+  downloads: number;
+  files: ModrinthVersionFile[];
+  dependencies: ModrinthDependency[];
+};
+
+export type ModrinthProject = {
+  id: string;
+  slug: string | null;
+  title: string;
+  description: string;
+  icon_url: string | null;
+  project_type: ModrinthProjectType;
+  loaders: string[];
+  game_versions: string[];
+  downloads: number;
+  followers: number;
+  license: string | null;
+  published: string | null;
+  updated: string | null;
+  source_url: string | null;
+  issues_url: string | null;
+  wiki_url: string | null;
+  discord_url: string | null;
+};
+
+export type ModrinthProjectDetail = {
+  project: ModrinthProject;
+  versions: ModrinthVersion[];
+  filters: {
+    loader: string;
+    loaders: string[];
+    game_version: string | null;
+    project_type: ModrinthProjectType;
+  };
+  install: {
+    mode: 'file' | 'modpack';
+    folder: 'plugins' | 'mods' | null;
+    allowed: boolean;
+    compatible: boolean;
+    reason: string | null;
+  };
+};
+
+export type ModrinthInstalledItem = {
+  path: string;
+  name: string;
+  size: number;
+  modified_at: string | null;
+  tracked: boolean;
+  install_id: number | null;
+  project_id: string | null;
+  project_slug: string | null;
+  project_title: string | null;
+  project_type: string | null;
+  version_id: string | null;
+  version_number: string | null;
+  version_name: string | null;
+  icon_url: string | null;
+  installed_at: string | null;
+  sha1: string | null;
+  update_available: boolean;
+  latest_version: {
+    id: string;
+    version_number: string;
+    version_name: string | null;
+    version_type: string | null;
+    date_published: string | null;
+  } | null;
+};
+
+export type ModrinthInstalledResponse = {
+  supported: boolean;
+  reason?: string | null;
+  folder: 'plugins' | 'mods' | null;
+  folders?: string[];
+  loader?: string;
+  loader_label?: string;
+  game_version?: string | null;
+  items: ModrinthInstalledItem[];
+  checked_updates?: boolean;
+};
+
+export type ModrinthInstalledEntry = {
+  id: number;
+  project_id: string;
+  project_slug: string | null;
+  project_title: string;
+  project_type: 'plugin' | 'mod';
+  version_id: string;
+  version_number: string;
+  version_name: string | null;
+  file_name: string;
+  file_path: string;
+  folder: 'plugins' | 'mods';
+  size: number;
+  sha1: string;
+  sha512: string;
+  icon_url: string | null;
+  dependency: boolean;
+};
+
+export type ModrinthInstallResult = {
+  installed: ModrinthInstalledEntry[];
+  warnings: string[];
+  removed: string[];
+  restart_required: boolean;
+  folder: string;
+  message: string;
+};
+
+export type ModpackInstall = {
+  id: string;
+  game_server_id: string;
+  project_id: string;
+  project_slug: string | null;
+  project_title: string;
+  version_id: string;
+  version_number: string;
+  version_name: string | null;
+  icon_url: string | null;
+  file_name: string | null;
+  status: 'queued' | 'installing' | 'completed' | 'failed';
+  total_files: number;
+  completed_files: number;
+  current_step: string | null;
+  log: string | null;
+  error: string | null;
+  summary: {
+    files_installed?: number;
+    overrides_applied?: number;
+    skipped_client_files?: number;
+    warnings?: string[];
+  } | null;
+  started_at: string | null;
+  finished_at: string | null;
+  created_at: string;
+  updated_at: string;
 };
 
 export type DatabaseEngine = 'mysql' | 'mariadb' | 'postgresql' | 'redis';
@@ -591,6 +875,12 @@ export type ServerSettings = {
   default_dns_target: string | null;
   alert_webhook_url?: string | null;
   alert_webhook_secret_set?: boolean;
+  telegram_bot_token_set?: boolean;
+  telegram_chat_id?: string | null;
+  discord_webhook_set?: boolean;
+  notify_on_deploy_success?: boolean;
+  notify_on_deploy_failed?: boolean;
+  notify_on_alerts?: boolean;
   acme_email: string | null;
   traefik_network: string;
   docker_socket_proxy: boolean;

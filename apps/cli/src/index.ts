@@ -19,7 +19,7 @@ const DEFAULT_IGNORE = [
   '__pycache__', '*.pyc', '.venv', 'venv', 'coverage', '.turbo', '.cache', '*.log', 'tmp', '.DS_Store', 'Thumbs.db', '.cloudctlignore',
 ];
 
-const VALUE_FLAGS = new Set(['project', 'dir', 'tail', 'port', 'dns-mode', 'account', 'zone', 'target', 'token', 'email', 'password', 'type', 'runtime', 'name', 'health-path', 'redirection', 'interval']);
+const VALUE_FLAGS = new Set(['project', 'dir', 'tail', 'port', 'dns-mode', 'account', 'zone', 'target', 'token', 'email', 'password', 'type', 'runtime', 'name', 'health-path', 'redirection', 'interval', 'addons']);
 
 type ParsedArgs = { positionals: string[]; flags: Record<string, string | boolean> };
 
@@ -251,7 +251,7 @@ async function interactiveLogin(baseUrl: string, presetToken?: string, presetEma
 
 // ---- Project helpers --------------------------------------------------------
 
-type ProjectRow = { id: string; name: string; slug: string; status: string; runtime: string; deployment_method: string; port: number; node?: { name: string } | null; latest_deployment?: { status: string; number: number } | null };
+type ProjectRow = { id: string; name: string; slug: string; status: string; runtime: string; deployment_method: string; port: number; addons?: string[]; node?: { name: string } | null; latest_deployment?: { status: string; number: number } | null };
 
 async function listProjects(search?: string): Promise<ProjectRow[]> {
   const q = new URLSearchParams({ per_page: '50' });
@@ -380,13 +380,43 @@ async function detectLocal(root: string): Promise<{ runtime: string; port: numbe
   if (exists('next.config.js') || exists('next.config.mjs') || exists('next.config.ts') || deps.next) return { runtime: 'next', port: 3000, health_path: '/', type: 'application' };
   if (pkg.dependencies || pkg.devDependencies) {
     if (deps.react) return { runtime: 'react', port: 8080, health_path: '/', type: 'application' };
+    const nodeWorkerLibraries = ['telegraf', 'grammy', 'node-telegram-bot-api', 'telegram', 'discord.js', '@discordjs/core', '@discordjs/voice', 'whatsapp-web.js', 'venom-bot', 'mineflayer', '@slack/bolt', 'slack-bolt'];
+    const nodeWebLibraries = ['express', 'fastify', 'koa', 'hono', '@hapi/hapi', 'restify'];
+    if (nodeWorkerLibraries.some((name) => deps[name]) && !nodeWebLibraries.some((name) => deps[name])) {
+      const discord = Boolean(deps['discord.js'] || deps['@discordjs/core'] || deps['@discordjs/voice']);
+      const telegram = Boolean(deps.telegraf || deps.grammy || deps['node-telegram-bot-api'] || deps.telegram);
+      const runtime = discord ? 'discord_bot_node' : telegram ? 'telegram_bot_node' : 'node';
+      return { runtime, port: Number(process.env.PORT) || 3000, health_path: '', type: 'application' };
+    }
     return { runtime: 'node', port: Number(process.env.PORT) || 3000, health_path: '/', type: 'application' };
   }
   if (exists('artisan') && exists('composer.json')) return { runtime: 'laravel', port: 8080, health_path: '/up', type: 'application' };
   if (exists('composer.json')) return { runtime: 'php', port: 8080, health_path: '/', type: 'application' };
   if (exists('go.mod')) return { runtime: 'go', port: 8080, health_path: '/', type: 'application' };
   if (exists('manage.py')) return { runtime: 'django', port: 8000, health_path: '/', type: 'application' };
-  if (exists('requirements.txt') || exists('pyproject.toml')) return { runtime: 'fastapi', port: 8000, health_path: '/', type: 'application' };
+  const readOptional = async (name: string) => { try { return await fsp.readFile(path.join(root, name), 'utf8'); } catch { return ''; } };
+  const requirements = `${await readOptional('requirements.txt')} ${await readOptional('pyproject.toml')} ${await readOptional('Pipfile')}`.toLowerCase();
+  const pyEntry = ['main.py', 'app.py', 'server.py', 'api.py', 'run.py', 'application.py', 'bot.py', 'worker.py'].find((name) => exists(name)) || null;
+  const pySource = pyEntry ? (await readOptional(pyEntry)).toLowerCase() : '';
+  const rootEntries = await fsp.readdir(root).catch(() => [] as string[]);
+  const hasPython = exists('requirements.txt') || exists('pyproject.toml') || exists('Pipfile') || pyEntry !== null || rootEntries.some((name) => name.endsWith('.py'));
+  if (hasPython) {
+    const usesFastApi = requirements.includes('fastapi') || /\bfastapi\s*\(|from\s+fastapi|import\s+fastapi/.test(pySource);
+    const usesFlask = requirements.includes('flask') || /\bflask\s*\(|from\s+flask|import\s+flask/.test(pySource);
+    if (usesFastApi) return { runtime: 'fastapi', port: 8000, health_path: '/', type: 'application' };
+    if (usesFlask) return { runtime: 'flask', port: 8000, health_path: '/', type: 'application' };
+    const evidence = `${requirements} ${pySource}`;
+    const workerLibraries = ['aiogram', 'python-telegram-bot', 'telegram.ext', 'from telegram import', 'telebot', 'discord', 'nextcord', 'disnake', 'py-cord', 'pycord', 'hikari', 'pyrogram', 'telethon', 'slack_bolt', 'celery', 'dramatiq'];
+    const workerEntry = pyEntry !== null && /^(bot|worker|consumer|scheduler|daemon|listener)\.py$/.test(pyEntry) && !/http\.server|socketserver|aiohttp\.web|uvicorn\.run/.test(pySource);
+    const isWorker = workerLibraries.some((library) => evidence.includes(library)) || workerEntry;
+    if (isWorker) {
+      const discord = /discord|nextcord|disnake|py-cord|pycord|hikari/.test(evidence);
+      const telegram = /aiogram|python-telegram-bot|telegram\.ext|from telegram import|telebot|pytelegrambotapi/.test(evidence);
+      const runtime = discord ? 'discord_bot_python' : telegram ? 'telegram_bot_python' : 'python';
+      return { runtime, port: 8000, health_path: '', type: 'application' };
+    }
+    return { runtime: 'python', port: 8000, health_path: '/', type: 'application' };
+  }
   return { runtime: 'static', port: 8080, health_path: '/', type: 'static' };
 }
 
@@ -398,6 +428,10 @@ async function cmdDeploy(args: ParsedArgs): Promise<void> {
   const stat = await fsp.stat(dir).catch(() => null);
   if (!stat?.isDirectory()) throw new CliError(`Directory not found: ${dir}`);
   const includeEnv = Boolean(args.flags['include-env']);
+  const addonsFlag = flagString(args.flags, 'addons');
+  const requestedAddons = addonsFlag === undefined
+    ? null
+    : Array.from(new Set(addonsFlag.split(',').map((value) => value.trim().toLowerCase()).filter(Boolean)));
 
   let project: ProjectRow;
   const explicit = await (async () => {
@@ -405,14 +439,31 @@ async function cmdDeploy(args: ParsedArgs): Promise<void> {
   })();
   if (explicit) {
     project = explicit;
+    if (requestedAddons !== null) {
+      project = await api<ProjectRow>('PATCH', `/api/projects/${project.id}`, { body: { addons: requestedAddons } });
+      console.log(`${C.green}✓${C.reset} Add-ons for ${C.bold}${project.name}${C.reset}: ${requestedAddons.length > 0 ? requestedAddons.join(', ') : 'none'}`);
+    }
   } else if (projectRef) {
     throw new CliError(`Project "${projectRef}" was not found.`);
   } else {
     const detected = await detectLocal(dir);
     const name = flagString(args.flags, 'name') || path.basename(dir);
     console.log(`${C.gray}No project named "${name}" exists yet — creating one (${detected.runtime}, port ${detected.port}).${C.reset}`);
-    const created = await api<ProjectRow>('POST', '/api/projects', { body: { name, description: `Deployed from ${os.hostname()} with cloudctl`, type: detected.type, runtime: detected.runtime, deployment_method: 'local', port: detected.port, health_path: detected.health_path } });
+    const botLimits = detected.runtime.includes('_bot_') ? { cpu_limit: 0.5, memory_limit_mb: 256, storage_limit_mb: 512 } : {};
+    const created = await api<ProjectRow>('POST', '/api/projects', { body: { name, description: `Deployed from ${os.hostname()} with cloudctl`, type: detected.type, runtime: detected.runtime, deployment_method: 'local', port: detected.port, health_path: detected.health_path, addons: requestedAddons ?? [], ...botLimits } });
     project = created;
+  }
+
+  if (!includeEnv && fs.existsSync(path.join(dir, '.env'))) {
+    const envKeys = (await fsp.readFile(path.join(dir, '.env'), 'utf8').catch(() => ''))
+      .split(/\r?\n/)
+      .map((line) => line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=/)?.[1])
+      .filter((key): key is string => Boolean(key));
+    if (envKeys.length > 0) {
+      console.log(`${C.yellow}!${C.reset} .env is not uploaded (${C.dim}${envKeys.join(', ')}${C.reset}).`);
+      console.log(`  Store those values in the panel so they are injected at runtime: ${C.bold}cloudctl env set KEY=VALUE --project "${project.name}"${C.reset} ${C.dim}(add --secret for tokens)${C.reset}`);
+      console.log(`  Or pass ${C.bold}--include-env${C.reset} to bake the .env file into the image.`);
+    }
   }
 
   const rules = await loadIgnoreRules(dir, includeEnv);
@@ -607,6 +658,7 @@ ${C.purple}${C.bold}cloudctl${C.reset} ${C.gray}v${VERSION} — Cloud Panel comm
 ${C.bold}USAGE${C.reset}
   cloudctl login <panel-url> [--token <personal-token>]
   cloudctl deploy [--project <name|id>] [--dir <folder>] [--include-env] [--detach]
+                  [--addons ffmpeg,aria2,imagemagick,chromium,firefox]
   cloudctl logs [project] [--follow] [--tail 200]
   cloudctl restart|stop|start [project]
   cloudctl status [project]

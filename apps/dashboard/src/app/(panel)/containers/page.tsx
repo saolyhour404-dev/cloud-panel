@@ -9,6 +9,7 @@ import { cn, formatBytes, formatDate, formatMb, getErrorMessage, relativeTime } 
 import type { Container } from '@cloud-panel/types';
 import { containersApi } from '@/lib/api';
 import { PageHeader, EmptyState, ErrorState, TableSkeleton, ConfirmDialog, CopyButton } from '@/components/shared';
+import { AutoScrollLogBox } from '@/components/log-viewer';
 import { Button } from '@/components/ui/button';
 import { Badge, StatusBadge, type BadgeProps } from '@/components/ui/badge';
 import { Card, CardContent } from '@/components/ui/card';
@@ -29,6 +30,7 @@ export default function ContainersPage() {
   const [debounced, setDebounced] = React.useState('');
   const [status, setStatus] = React.useState('all');
   const [logContainer, setLogContainer] = React.useState<Container | null>(null);
+  const [logAutoScroll, setLogAutoScroll] = React.useState(true);
   const [deleteTarget, setDeleteTarget] = React.useState<Container | null>(null);
 
   React.useEffect(() => { const t = setTimeout(() => { setDebounced(search); setPage(1); }, 300); return () => clearTimeout(t); }, [search]);
@@ -81,7 +83,7 @@ export default function ContainersPage() {
                           <DropdownMenuItem disabled={action.isPending || c.status !== 'running'} onSelect={() => action.mutate({ c, act: 'restart' })}><RotateCw /> Restart</DropdownMenuItem>
                           <DropdownMenuItem disabled={action.isPending || c.status !== 'running'} onSelect={() => action.mutate({ c, act: 'stop' })}><Square /> Stop</DropdownMenuItem>
                           <DropdownMenuItem disabled={action.isPending || c.status !== 'running'} onSelect={() => action.mutate({ c, act: 'kill' })}><Square /> Kill</DropdownMenuItem>
-                          <DropdownMenuItem onSelect={() => setLogContainer(c)}><ScrollText /> View logs</DropdownMenuItem>
+                          <DropdownMenuItem onSelect={() => { setLogAutoScroll(true); setLogContainer(c); }}><ScrollText /> View logs</DropdownMenuItem>
                           {!c.project_id && !c.game_server_id && !c.database_instance_id ? <><DropdownMenuSeparator /><DropdownMenuItem destructive onSelect={() => setDeleteTarget(c)}><Trash2 /> Remove container</DropdownMenuItem></> : null}
                         </DropdownMenuContent>
                       </DropdownMenu>
@@ -98,8 +100,24 @@ export default function ContainersPage() {
       <Dialog open={Boolean(logContainer)} onOpenChange={(open) => !open && setLogContainer(null)}>
         <DialogContent size="xl" className="h-[82vh]">
           <DialogHeader><DialogTitle className="flex items-center gap-2"><ScrollText className="size-4 text-primary" /> <span className="truncate font-mono">{logContainer?.name}</span></DialogTitle><DialogDescription>{logContainer?.image} · live container logs (last 300 lines, refreshes while open)</DialogDescription></DialogHeader>
-          <DialogBody className="min-h-0 flex-1 bg-[#07080d] p-0"><div className="p-5 font-mono text-[12.5px] leading-relaxed text-slate-300">{logsQuery.isLoading ? 'Loading logs…' : logsQuery.error ? <span className="text-red-300">{getErrorMessage(logsQuery.error)}</span> : logsQuery.data?.available ? <pre className="whitespace-pre-wrap break-words">{logsQuery.data.logs || 'No logs written yet.'}</pre> : <span className="text-slate-400">{logsQuery.data?.message || 'Logs unavailable.'}</span>}</div></DialogBody>
-          <DialogFooter><CopyButton value={logsQuery.data?.logs || ''} label="Copy logs" variant="secondary" /><Button variant="secondary" onClick={() => setLogContainer(null)}>Close</Button></DialogFooter>
+          <DialogBody className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#07080d] p-0">
+            <AutoScrollLogBox
+              watchValue={logsQuery.data?.logs || ''}
+              autoScroll={logAutoScroll}
+              onAutoScrollChange={setLogAutoScroll}
+              scrollClassName="p-5 font-mono text-[12.5px] leading-relaxed text-slate-300"
+            >
+              {logsQuery.isLoading ? 'Loading logs…' : logsQuery.error ? <span className="text-red-300">{getErrorMessage(logsQuery.error)}</span> : logsQuery.data?.available ? <pre className="whitespace-pre-wrap break-words">{logsQuery.data.logs || 'No logs written yet.'}</pre> : <span className="text-slate-400">{logsQuery.data?.message || 'Logs unavailable.'}</span>}
+            </AutoScrollLogBox>
+          </DialogBody>
+          <DialogFooter>
+            <label className="mr-auto flex h-8 cursor-pointer items-center gap-2 rounded-lg border border-border bg-surface/60 px-2.5 text-xs text-muted-foreground">
+              <input type="checkbox" checked={logAutoScroll} onChange={(e) => setLogAutoScroll(e.target.checked)} className="size-3.5 accent-[#7c5cff]" />
+              Auto-scroll
+            </label>
+            <CopyButton value={logsQuery.data?.logs || ''} label="Copy logs" variant="secondary" />
+            <Button variant="secondary" onClick={() => setLogContainer(null)}>Close</Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 

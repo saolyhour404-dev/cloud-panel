@@ -331,14 +331,20 @@ class DomainService
         $warningDays = (int) $this->settings->get('ssl_expiry_warning_days', 14);
 
         $certificates = [];
+        $cleanNodeIds = [];
         foreach (Node::where('status', 'online')->get() as $node) {
             try {
                 $result = AgentClient::for($node)->traefikCertificates();
                 if (! empty($result['warning'])) {
                     $summary['errors'][] = "{$node->name}: {$result['warning']}";
+                } else {
+                    $cleanNodeIds[] = $node->id;
                 }
                 foreach (($result['certificates'] ?? []) as $cert) {
-                    $certificates[] = $cert;
+                    if (is_array($cert)) {
+                        $cert['_node_id'] = $node->id;
+                        $certificates[] = $cert;
+                    }
                 }
             } catch (AgentException $e) {
                 $summary['errors'][] = "{$node->name}: ".$e->getMessage();
@@ -399,8 +405,40 @@ class DomainService
                 }
                 $this->alerts->resolve('ssl_pending', $domain);
             } else {
+                // Only treat "no certificate" as authoritative when the node that runs
+                // the project answered cleanly. A missing/stopped Traefik container,
+                // an unreachable agent or an offline node must not downgrade an
+                // already issued certificate back to pending.
+                $nodeId = $domain->project?->node_id;
+                $lookupAuthoritative = $nodeId
+                    ? in_array($nodeId, $cleanNodeIds, true)
+                    : $cleanNodeIds !== [];
+                $hasUsableCertificate = in_array($cert->status, ['active', 'expiring'], true)
+                    && $cert->expires_at
+                    && $cert->expires_at->isFuture();
+                $error = $summary['errors'] !== [] ? Str::limit(implode(' ', array_unique($summary['errors'])), 500) : null;
+
+                if (! empty($domain->custom_ssl_cert) && ! empty($domain->custom_ssl_key)) {
+                    // Custom uploaded SSL certificates are not tracked in Traefik's ACME store;
+                    // preserve their active/expiring status instead of downgrading to pending.
+                    $summary['active']++;
+                    $cert->update(['last_checked_at' => now()]);
+                    continue;
+                }
+
+                if (! $lookupAuthoritative && $hasUsableCertificate) {
+                    $summary['active']++;
+                    $cert->update(['last_checked_at' => now(), 'error_message' => $error]);
+                    continue;
+                }
+
                 $summary['pending']++;
-                $cert->update(['status' => 'pending', 'renewal_status' => 'idle', 'last_checked_at' => now()]);
+                $cert->update([
+                    'status' => 'pending',
+                    'renewal_status' => 'idle',
+                    'last_checked_at' => now(),
+                    'error_message' => $error,
+                ]);
                 if ($cert->created_at && $cert->created_at->lt(now()->subMinutes(15))) {
                     $this->alerts->raise('ssl_pending', 'warning', "SSL certificate pending: {$domain->host}", 'Traefik has not issued a certificate yet. Check that DNS points to this server, ports 80/443 are reachable, and the acme.json / Cloudflare DNS challenge is configured correctly.', $domain);
                 }
@@ -431,7 +469,7 @@ class DomainService
 
     protected function friendlyIssuer(string $issuer): string
     {
-        foreach (["Let's Encrypt", 'Google Trust Services', 'ZeroSSL', 'Buypass', 'Sectigo', 'DigiCert'] as $name) {
+        foreach (["Let's Encrypt", 'Google Trust Services', 'ZeroSSL', 'Buypass', 'Sectigo', 'DigiCert', 'Cloudflare'] as $name) {
             if (stripos($issuer, $name) !== false) {
                 return $name;
             }
@@ -441,5 +479,323 @@ class DomainService
         }
 
         return $issuer !== '' ? Str::limit($issuer, 120) : 'Unknown issuer';
+    }
+
+    /**
+     * Request or re-issue an SSL certificate for a domain via Traefik ACME.
+     * Ensures HTTPS is enabled, syncs Traefik routing labels, nudges ACME
+     * issuance, and checks both Traefik storage and live TLS.
+     *
+     * @return array{certificate: SslCertificate|null, live_ssl: array<string, mixed>, sync: array<string, mixed>}
+     */
+    public function issueCertificate(Domain $domain): array
+    {
+        $domain->loadMissing(['project.node', 'certificate']);
+
+        if ($this->traefik->isInternalHost($domain->host)) {
+            $cert = $this->ensureCertificateRecord($domain);
+
+            return [
+                'certificate' => $cert,
+                'live_ssl' => [
+                    'reachable' => false,
+                    'valid' => false,
+                    'self_signed' => false,
+                    'issuer' => 'Internal development domain',
+                    'subject' => $domain->host,
+                    'sans' => [$domain->host],
+                    'valid_from' => null,
+                    'valid_to' => null,
+                    'days_remaining' => null,
+                    'hostname_matches' => false,
+                    'http_redirects_to_https' => null,
+                    'error' => 'Internal domains are served over HTTP without a public Let\'s Encrypt certificate.',
+                    'checked_at' => now()->toIso8601String(),
+                ],
+                'sync' => ['checked' => 0, 'active' => 0, 'pending' => 0, 'errors' => []],
+            ];
+        }
+
+        if (! $domain->verified_at) {
+            // Attempt automatic verification if DNS already points here.
+            $domain = $this->verify($domain);
+        }
+
+        $routingChanged = false;
+        if (! $domain->ssl_enabled) {
+            $domain->update(['ssl_enabled' => true]);
+            $routingChanged = true;
+        }
+        if ($domain->status === 'disabled') {
+            $domain->update(['status' => 'active']);
+            $routingChanged = true;
+        }
+
+        $cert = $this->ensureCertificateRecord($domain);
+        if ($cert && ! in_array($cert->status, ['active', 'expiring'], true)) {
+            $cert->update([
+                'status' => 'issuing',
+                'renewal_status' => 'renewing',
+                'error_message' => null,
+                'last_checked_at' => now(),
+            ]);
+        }
+
+        if ($domain->project) {
+            app(DeploymentService::class)->queueRoutingSync($domain->project);
+        }
+
+        $sync = $this->syncCertificates();
+        $live = $this->verifyLiveSsl($domain->fresh(['certificate', 'project.node']));
+
+        return [
+            'certificate' => $domain->fresh()->certificate,
+            'live_ssl' => $live,
+            'sync' => $sync,
+            'routing_updated' => $routingChanged,
+        ];
+    }
+
+    /**
+     * Perform a live TLS handshake against port 443 for the domain to verify the
+     * actually served certificate, SAN coverage, validity window, and HTTP→HTTPS redirect.
+     *
+     * @return array<string, mixed>
+     */
+    public function verifyLiveSsl(Domain $domain): array
+    {
+        $checkedAt = now()->toIso8601String();
+        $host = strtolower(rtrim(trim($domain->host), '.'));
+        $probeHost = str_starts_with($host, '*.') ? 'www.'.substr($host, 2) : $host;
+
+        $result = [
+            'host' => $probeHost,
+            'reachable' => false,
+            'valid' => false,
+            'trusted' => false,
+            'self_signed' => false,
+            'issuer' => null,
+            'subject' => null,
+            'sans' => [],
+            'valid_from' => null,
+            'valid_to' => null,
+            'days_remaining' => null,
+            'hostname_matches' => false,
+            'http_redirects_to_https' => null,
+            'protocol' => null,
+            'error' => null,
+            'checked_at' => $checkedAt,
+        ];
+
+        if ($this->traefik->isInternalHost($host)) {
+            $result['error'] = 'Internal domains do not use public TLS certificates.';
+
+            return $result;
+        }
+
+        // Prevent the live probe from being abused as an SSRF primitive against
+        // loopback, private, reserved or unresolvable hosts.
+        if (\App\Services\Security\SsrfGuard::isPrivateHost($probeHost)) {
+            $result['error'] = "Refusing to probe {$probeHost}: it resolves to a private, loopback, reserved or unresolvable address.";
+
+            return $result;
+        }
+
+        $context = stream_context_create([
+            'ssl' => [
+                'capture_peer_cert' => true,
+                'verify_peer' => false,
+                'verify_peer_name' => false,
+                'allow_self_signed' => true,
+                'SNI_enabled' => true,
+                'peer_name' => $probeHost,
+            ],
+        ]);
+
+        $errno = 0;
+        $errstr = '';
+        $socket = @stream_socket_client(
+            "ssl://{$probeHost}:443",
+            $errno,
+            $errstr,
+            5,
+            STREAM_CLIENT_CONNECT,
+            $context,
+        );
+
+        if (! is_resource($socket)) {
+            $result['error'] = $errstr !== ''
+                ? "Unable to establish TLS connection to {$probeHost}:443 ({$errstr})."
+                : "Port 443 on {$probeHost} is not reachable yet.";
+
+            return $result;
+        }
+
+        $result['reachable'] = true;
+        $meta = stream_context_get_params($socket);
+        $cryptoMeta = stream_get_meta_data($socket);
+        if (! empty($cryptoMeta['crypto']['protocol'])) {
+            $result['protocol'] = (string) $cryptoMeta['crypto']['protocol'];
+        }
+        $peerCert = $meta['options']['ssl']['peer_certificate'] ?? null;
+        @fclose($socket);
+
+        if (! $peerCert) {
+            $result['error'] = 'TLS connection succeeded but no certificate was presented by the server.';
+
+            return $result;
+        }
+
+        $parsed = @openssl_x509_parse($peerCert);
+        if (! is_array($parsed)) {
+            $result['error'] = 'Unable to parse the presented X.509 certificate.';
+
+            return $result;
+        }
+
+        $subjectCn = (string) ($parsed['subject']['CN'] ?? '');
+        $issuerOrg = (string) ($parsed['issuer']['O'] ?? '');
+        $issuerCn = (string) ($parsed['issuer']['CN'] ?? '');
+        $issuerRaw = trim(($issuerCn ? "CN={$issuerCn}" : '').($issuerOrg ? ", O={$issuerOrg}" : ''), ', ');
+        $friendlyIssuer = $this->friendlyIssuer($issuerRaw ?: $issuerCn);
+
+        $sans = [];
+        $sanRaw = (string) ($parsed['extensions']['subjectAltName'] ?? '');
+        foreach (explode(',', $sanRaw) as $part) {
+            $part = trim($part);
+            if (stripos($part, 'DNS:') === 0) {
+                $sans[] = strtolower(trim(substr($part, 4)));
+            }
+        }
+        if ($subjectCn !== '' && ! in_array(strtolower($subjectCn), $sans, true) && str_contains($subjectCn, '.')) {
+            $sans[] = strtolower($subjectCn);
+        }
+        $sans = array_values(array_unique($sans));
+
+        $validFrom = isset($parsed['validFrom_time_t']) ? Carbon::createFromTimestamp((int) $parsed['validFrom_time_t']) : null;
+        $validTo = isset($parsed['validTo_time_t']) ? Carbon::createFromTimestamp((int) $parsed['validTo_time_t']) : null;
+        $daysRemaining = $validTo ? (int) now()->diffInDays($validTo, false) : null;
+
+        $isTraefikDefault = str_contains(strtoupper($subjectCn), 'TRAEFIK DEFAULT CERT')
+            || str_contains(strtoupper($issuerCn), 'TRAEFIK DEFAULT CERT');
+        $selfSigned = $isTraefikDefault || ($subjectCn !== '' && $subjectCn === $issuerCn && $issuerOrg === '');
+
+        $hostnameMatches = false;
+        foreach ($sans as $san) {
+            if ($this->hostMatchesCertificate($probeHost, $san)) {
+                $hostnameMatches = true;
+                break;
+            }
+        }
+
+        $notExpired = $validTo !== null && $validTo->isFuture();
+        $notBeforeOk = $validFrom === null || $validFrom->isPast();
+
+        // Check if peer certificate is also trusted by system CA bundle.
+        $trusted = false;
+        if (! $selfSigned && $hostnameMatches && $notExpired && $notBeforeOk) {
+            $strictContext = stream_context_create([
+                'ssl' => [
+                    'verify_peer' => true,
+                    'verify_peer_name' => true,
+                    'allow_self_signed' => false,
+                    'SNI_enabled' => true,
+                    'peer_name' => $probeHost,
+                ],
+            ]);
+            $strictSocket = @stream_socket_client("ssl://{$probeHost}:443", $e2, $s2, 4, STREAM_CLIENT_CONNECT, $strictContext);
+            if (is_resource($strictSocket)) {
+                $trusted = true;
+                @fclose($strictSocket);
+            }
+        }
+
+        // Quick HTTP → HTTPS redirect probe.
+        $result['http_redirects_to_https'] = $this->probeHttpToHttpsRedirect($probeHost);
+
+        $valid = ! $selfSigned && $hostnameMatches && $notExpired && $notBeforeOk;
+        $result['valid'] = $valid;
+        $result['trusted'] = $trusted;
+        $result['self_signed'] = $selfSigned;
+        $result['issuer'] = $friendlyIssuer;
+        $result['subject'] = $subjectCn ?: ($sans[0] ?? null);
+        $result['sans'] = $sans;
+        $result['valid_from'] = $validFrom?->toIso8601String();
+        $result['valid_to'] = $validTo?->toIso8601String();
+        $result['days_remaining'] = $daysRemaining;
+        $result['hostname_matches'] = $hostnameMatches;
+
+        if ($isTraefikDefault) {
+            $result['error'] = 'Traefik is still serving its temporary default certificate. ACME certificate issuance is in progress or port 80/DNS challenge is not reachable yet.';
+        } elseif ($selfSigned) {
+            $result['error'] = 'A self-signed certificate is being served instead of a publicly trusted CA certificate.';
+        } elseif (! $hostnameMatches) {
+            $result['error'] = "Certificate SANs (".implode(', ', $sans).") do not match {$probeHost}.";
+        } elseif (! $notExpired) {
+            $result['error'] = 'The served SSL certificate has expired.';
+        }
+
+        // Reconcile the DB certificate record if live TLS proves a valid public cert is active.
+        if ($domain->ssl_enabled && $valid && $validTo) {
+            $warningDays = (int) $this->settings->get('ssl_expiry_warning_days', 14);
+            $cert = $this->ensureCertificateRecord($domain);
+            if ($cert) {
+                $status = $validTo->isPast() ? 'expired' : ($daysRemaining <= $warningDays ? 'expiring' : 'active');
+                $cert->update([
+                    'domains' => array_values(array_unique(array_merge([$domain->host], $sans))),
+                    'issuer' => $friendlyIssuer,
+                    'status' => $status,
+                    'issued_at' => $validFrom,
+                    'expires_at' => $validTo,
+                    'renewal_status' => $validTo->isPast() ? 'failed' : ($daysRemaining <= 30 ? 'scheduled' : 'idle'),
+                    'last_checked_at' => now(),
+                    'error_message' => null,
+                ]);
+                $this->alerts->resolve('ssl_pending', $domain);
+                if ($status === 'active') {
+                    $this->alerts->resolve('ssl_expiring', $domain);
+                    $this->alerts->resolve('ssl_expired', $domain);
+                }
+            }
+        }
+
+        return $result;
+    }
+
+    protected function probeHttpToHttpsRedirect(string $host): ?bool
+    {
+        $sock = @stream_socket_client("tcp://{$host}:80", $errno, $errstr, 3);
+        if (! is_resource($sock)) {
+            return null;
+        }
+        stream_set_timeout($sock, 3);
+        fwrite($sock, "HEAD / HTTP/1.1\r\nHost: {$host}\r\nUser-Agent: CloudPanel-SSLCheck/1.0\r\nConnection: close\r\n\r\n");
+        $response = (string) fread($sock, 2048);
+        @fclose($sock);
+        if ($response === '') {
+            return null;
+        }
+        if (preg_match('/^HTTP\/\d(?:\.\d)?\s+(30[1278])\b/i', $response) && preg_match('/^Location:\s*https:\/\//im', $response)) {
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * Pause or resume routing for a domain without deleting its configuration.
+     */
+    public function toggleStatus(Domain $domain, bool $enabled): Domain
+    {
+        $nextStatus = $enabled
+            ? ($domain->verified_at ? 'active' : 'pending')
+            : 'disabled';
+
+        $domain->update(['status' => $nextStatus]);
+        if ($domain->project) {
+            app(DeploymentService::class)->queueRoutingSync($domain->project);
+        }
+
+        return $domain->fresh(['certificate', 'dnsRecords', 'project']);
     }
 }

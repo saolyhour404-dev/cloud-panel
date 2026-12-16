@@ -220,6 +220,18 @@ valid_email() {
   [[ "$1" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]
 }
 
+# RFC 2606 reserves example.com/.org/.net; Let's Encrypt rejects these as ACME
+# contact addresses (invalidContact), which would leave every certificate pending.
+is_reserved_example_email() {
+  local domain
+  domain="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  domain="${domain##*@}"
+  case "$domain" in
+    example.com|example.org|example.net|*.example.com|*.example.org|*.example.net) return 0 ;;
+  esac
+  return 1
+}
+
 valid_password() { # matches Laravel Password::min(12)->letters()->mixedCase()->numbers()->symbols()
   local p="$1"
   [ "${#p}" -ge 12 ] || { VALIDATION_MSG="Password must be at least 12 characters long."; return 1; }
@@ -466,8 +478,16 @@ if [ "$EXISTING" = "1" ]; then
   fi
   if [ -n "$ARG_ACME_EMAIL" ]; then
     valid_email "$ARG_ACME_EMAIL" || die "Invalid --acme-email '$ARG_ACME_EMAIL'."
+    if is_reserved_example_email "$ARG_ACME_EMAIL"; then
+      die "--acme-email cannot use a reserved example.com/.org/.net domain: Let's Encrypt rejects it (invalidContact). Use a real address or omit --acme-email."
+    fi
     ACME_EMAIL="$ARG_ACME_EMAIL"
     set_env "$ENV_FILE" ACME_EMAIL "$ACME_EMAIL"
+  fi
+  if [ -n "$ACME_EMAIL" ] && { ! valid_email "$ACME_EMAIL" || is_reserved_example_email "$ACME_EMAIL"; }; then
+    warn "Clearing unusable ACME_EMAIL '$ACME_EMAIL' from .env: Let's Encrypt rejects reserved example domains and certificates would stay pending. Certificates will be requested without a contact email."
+    ACME_EMAIL=""
+    set_env "$ENV_FILE" ACME_EMAIL ""
   fi
   if [ -n "$ARG_PUBLIC_IP" ]; then
     valid_ipv4 "$ARG_PUBLIC_IP" || die "Invalid --public-ip '$ARG_PUBLIC_IP'."
@@ -580,6 +600,13 @@ else
   PANEL_NAME="${ARG_PANEL_NAME:-Cloud Panel}"
   ACME_EMAIL="${ARG_ACME_EMAIL:-$ADMIN_EMAIL}"
   valid_email "$ACME_EMAIL" || die "Invalid --acme-email '$ACME_EMAIL'."
+  if is_reserved_example_email "$ACME_EMAIL"; then
+    if [ -n "$ARG_ACME_EMAIL" ]; then
+      die "--acme-email cannot use a reserved example.com/.org/.net domain: Let's Encrypt rejects it (invalidContact). Use a real address or omit --acme-email."
+    fi
+    warn "Admin email uses a reserved example domain; leaving ACME_EMAIL empty so Let's Encrypt can issue certificates."
+    ACME_EMAIL=""
+  fi
   if [ -n "$ARG_CF_TOKEN" ] && ! [[ "$ARG_CF_TOKEN" =~ ^[A-Za-z0-9_-]+$ ]]; then
     die "--cloudflare-token contains unexpected characters."
   fi
@@ -684,6 +711,25 @@ if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: a
   ufw allow 443/tcp >/dev/null 2>&1 || true
   ufw allow "${PANEL_PORT}/tcp" >/dev/null 2>&1 || true
   ok "UFW: allowed ports 22, 80, 443 and ${PANEL_PORT}"
+fi
+
+# Docker builds need temporary space for image layers and extension builds.
+# On small VPS disks a previous failed build can fill the disk with build cache;
+# clear unused builder cache when space is tight and fail early with a clear
+# message instead of a cryptic "no space left on device" mid-build.
+DOCKER_ROOT="$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)"
+DOCKER_ROOT="${DOCKER_ROOT:-/var/lib/docker}"
+DISK_PATH="$DOCKER_ROOT"
+[ -d "$DISK_PATH" ] || DISK_PATH="/"
+free_disk_mb() { df -Pm "$1" 2>/dev/null | awk 'NR==2 {print $4}' || true; }
+FREE_MB="$(free_disk_mb "$DISK_PATH")"
+if [ -n "$FREE_MB" ] && [ "$FREE_MB" -lt 6144 ]; then
+  warn "Only ${FREE_MB} MB free on ${DISK_PATH} — pruning unused Docker build cache..."
+  docker builder prune -af >/dev/null 2>&1 || true
+  FREE_MB="$(free_disk_mb "$DISK_PATH")"
+fi
+if [ -n "$FREE_MB" ] && [ "$FREE_MB" -lt 3072 ]; then
+  die "Not enough free disk space to build Cloud Panel (${FREE_MB} MB available on ${DISK_PATH}, about 3 GB needed). Free some space (for example: docker system df, docker image prune -a) and re-run."
 fi
 
 log "Building and starting Cloud Panel (first build can take several minutes)..."

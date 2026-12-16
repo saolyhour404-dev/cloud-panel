@@ -291,11 +291,24 @@ class BackupService
     /** @return array{0: string, 1: array<string, mixed>} */
     protected function backupConfiguration(Backup $backup, string $tmp): array
     {
-        // Configuration-only export: never include encrypted secrets or environment values.
+        // Configuration-only export: never include encrypted secrets, tokens,
+        // webhook URLs or environment values.
+        $secretSettingKeys = [
+            'alert_webhook_secret',
+            'alert_webhook_url',
+            'telegram_bot_token',
+            'telegram_chat_id',
+            'discord_webhook_url',
+        ];
+        $isSecretSettingKey = static fn (string $key): bool => in_array($key, $secretSettingKeys, true)
+            || str_contains($key, 'token')
+            || str_contains($key, 'password')
+            || str_contains($key, 'secret')
+            || str_contains($key, 'webhook');
         $export = [
             'exported_at' => now()->toIso8601String(),
             'version' => 1,
-            'settings' => array_diff_key($this->settings->all(), array_flip(['alert_webhook_secret', 'alert_webhook_url'])),
+            'settings' => array_filter($this->settings->all(), fn ($key) => ! $isSecretSettingKey((string) $key), ARRAY_FILTER_USE_KEY),
             'nodes' => Node::all()->map(fn (Node $n) => $n->only(['id', 'name', 'agent_url', 'status', 'roles', 'labels', 'location', 'maintenance_mode'])),
             'projects' => Project::with(['domains', 'environmentVariables'])->get()->map(fn (Project $p) => [
                 'id' => $p->id, 'name' => $p->name, 'slug' => $p->slug, 'description' => $p->description, 'type' => $p->type,
@@ -317,7 +330,14 @@ class BackupService
             'cloudflare_accounts' => CloudflareAccount::all()->map(fn (CloudflareAccount $a) => $a->only(['id', 'name', 'account_email', 'status'])),
             'settings_rows' => Setting::all()->map(fn (Setting $s) => ['key' => $s->key, 'value' => $s->value])->all(),
         ];
-        $export['settings_rows'] = array_values(array_filter($export['settings_rows'], fn ($row) => ! in_array($row['key'], ['alert_webhook_secret', 'alert_webhook_url'], true) && ! str_contains($row['key'], 'token') && ! str_contains($row['key'], 'password')));
+        $export['settings_rows'] = array_values(array_filter(
+            $export['settings_rows'],
+            fn ($row) => ! in_array($row['key'], $secretSettingKeys, true)
+                && ! str_contains($row['key'], 'token')
+                && ! str_contains($row['key'], 'password')
+                && ! str_contains($row['key'], 'secret')
+                && ! str_contains($row['key'], 'webhook')
+        ));
         file_put_contents($tmp, json_encode($export, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
 
         return ['c/'.$backup->id.'.json', ['configuration_only' => true, 'restorable' => false]];

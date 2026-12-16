@@ -71,29 +71,28 @@ export default function DatabasesPage() {
           })}
         </div>
       )}
-      <CreateDatabaseDialog open={open} onOpenChange={setOpen} nodes={nodes} onCreated={(db) => { void queryClient.invalidateQueries({ queryKey: ['databases'] }); void queryClient.invalidateQueries({ queryKey: ['overview'] }); setOpen(false); toast.success('Provisioning started', { description: `${db.name} will be available once its container is healthy.` }); }} />
+      {open ? <CreateDatabaseDialog onOpenChange={setOpen} nodes={nodes} onCreated={(db) => { void queryClient.invalidateQueries({ queryKey: ['databases'] }); void queryClient.invalidateQueries({ queryKey: ['overview'] }); setOpen(false); toast.success('Provisioning started', { description: `${db.name} will be available once its container is healthy.` }); }} /> : null}
     </div>
   );
 }
 
-function CreateDatabaseDialog({ open, onOpenChange, nodes, onCreated }: { open: boolean; onOpenChange: (open: boolean) => void; nodes: Array<{ id: string; name: string; location: string | null }>; onCreated: (db: DatabaseInstance) => void }) {
-  const [form, setForm] = React.useState({ name: '', engine: 'postgresql', version: '16', node_id: '', cpu_limit: '1', memory_limit_mb: '512', storage_limit_mb: '5120', public_exposed: false, public_port: '', backup_schedule: '', backup_retention_days: '14' });
+function CreateDatabaseDialog({ onOpenChange, nodes, onCreated }: { onOpenChange: (open: boolean) => void; nodes: Array<{ id: string; name: string; location: string | null }>; onCreated: (db: DatabaseInstance) => void }) {
+  const [form, setForm] = React.useState({ name: '', engine: 'postgresql', version: '16', node_id: nodes[0]?.id || '', cpu_limit: '1', memory_limit_mb: '512', storage_limit_mb: '5120', public_exposed: false, public_port: '', backup_schedule: '', backup_retention_days: '14' });
   const [saving, setSaving] = React.useState(false);
   const meta = engineMeta(form.engine);
-
-  React.useEffect(() => { if (open) { setForm((f) => ({ ...f, name: '', node_id: nodes[0]?.id || '', engine: 'postgresql', version: '16', public_exposed: false, public_port: '' })); } }, [open, nodes]);
+  const selectedNodeId = form.node_id && nodes.some((n) => n.id === form.node_id) ? form.node_id : (nodes[0]?.id || '');
 
   const submit = async () => {
-    if (!form.name.trim() || !form.node_id) { toast.error('Name and a database node are required'); return; }
+    if (!form.name.trim() || !selectedNodeId) { toast.error('Name and a database node are required'); return; }
     setSaving(true);
     try {
-      const res = await databasesApi.create({ name: form.name.trim(), engine: form.engine, version: form.version, node_id: form.node_id, cpu_limit: Number(form.cpu_limit), memory_limit_mb: Number(form.memory_limit_mb), storage_limit_mb: Number(form.storage_limit_mb), public_exposed: form.public_exposed, public_port: form.public_exposed && form.public_port ? Number(form.public_port) : null, backup_schedule: form.backup_schedule || null, backup_retention_days: Number(form.backup_retention_days) });
+      const res = await databasesApi.create({ name: form.name.trim(), engine: form.engine, version: form.version, node_id: selectedNodeId, cpu_limit: Number(form.cpu_limit), memory_limit_mb: Number(form.memory_limit_mb), storage_limit_mb: Number(form.storage_limit_mb), public_exposed: form.public_exposed, public_port: form.public_exposed && form.public_port ? Number(form.public_port) : null, backup_schedule: form.backup_schedule || null, backup_retention_days: Number(form.backup_retention_days) });
       onCreated(res.data);
     } catch (error) { toast.error(error instanceof ApiError ? Object.values(error.errors)[0]?.[0] || error.message : getErrorMessage(error)); } finally { setSaving(false); }
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open onOpenChange={onOpenChange}>
       <DialogContent size="lg">
         <DialogHeader><DialogTitle>Create a database instance</DialogTitle><DialogDescription>A dedicated container with a persistent volume, generated root password and a private app user. Nothing is published publicly unless you opt in.</DialogDescription></DialogHeader>
         <DialogBody className="space-y-4">
@@ -108,7 +107,7 @@ function CreateDatabaseDialog({ open, onOpenChange, nodes, onCreated }: { open: 
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Instance name" htmlFor="db-name" required hint="Lowercase letters, digits, spaces, dashes and underscores."><Input id="db-name" placeholder="app-production" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
-            <Field label="Node" htmlFor="db-node" required><NativeSelect id="db-node" value={form.node_id} onChange={(e) => setForm({ ...form, node_id: e.target.value })}><option value="">Select a node…</option>{nodes.map((n) => <option key={n.id} value={n.id}>{n.name}{n.location ? ` · ${n.location}` : ''}</option>)}</NativeSelect></Field>
+            <Field label="Node" htmlFor="db-node" required><NativeSelect id="db-node" value={selectedNodeId} onChange={(e) => setForm({ ...form, node_id: e.target.value })}><option value="">Select a node…</option>{nodes.map((n) => <option key={n.id} value={n.id}>{n.name}{n.location ? ` · ${n.location}` : ''}</option>)}</NativeSelect></Field>
             <Field label="Version" htmlFor="db-version"><NativeSelect id="db-version" value={form.version} onChange={(e) => setForm({ ...form, version: e.target.value })}>{meta.versions.map((v) => <option key={v} value={v}>{meta.label} {v}</option>)}</NativeSelect></Field>
             <Field label="CPU limit (vCPU)" htmlFor="db-cpu"><Input id="db-cpu" type="number" step="0.1" min="0.1" value={form.cpu_limit} onChange={(e) => setForm({ ...form, cpu_limit: e.target.value })} /></Field>
             <Field label="Memory limit (MB)" htmlFor="db-mem"><Input id="db-mem" type="number" step="64" value={form.memory_limit_mb} onChange={(e) => setForm({ ...form, memory_limit_mb: e.target.value })} /></Field>
@@ -121,7 +120,7 @@ function CreateDatabaseDialog({ open, onOpenChange, nodes, onCreated }: { open: 
             {form.public_exposed ? <div className="mt-3 max-w-xs"><Field label="Public port" htmlFor="db-port" hint="Leave empty to allocate a free port between 20000–29999."><Input id="db-port" type="number" placeholder="Auto" value={form.public_port} onChange={(e) => setForm({ ...form, public_port: e.target.value })} /></Field></div> : null}
           </div>
         </DialogBody>
-        <DialogFooter><Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button><Button loading={saving} disabled={!form.name.trim() || !form.node_id} onClick={() => void submit()}><Plus /> Provision database</Button></DialogFooter>
+        <DialogFooter><Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button><Button loading={saving} disabled={!form.name.trim() || !selectedNodeId} onClick={() => void submit()}><Plus /> Provision database</Button></DialogFooter>
       </DialogContent>
     </Dialog>
   );

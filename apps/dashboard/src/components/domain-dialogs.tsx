@@ -11,7 +11,7 @@ import type { CloudflareAccount, CloudflareZone, Domain, Project } from '@cloud-
 import { ApiError, cloudflareApi, domainsApi } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Badge, StatusBadge } from '@/components/ui/badge';
-import { Field, Input, NativeSelect, Switch } from '@/components/ui/forms';
+import { Field, Input, NativeSelect, PasswordInput, Switch, Textarea } from '@/components/ui/forms';
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/overlays';
 import { CopyButton } from '@/components/shared';
 
@@ -41,12 +41,13 @@ export function domainErrorText(error: unknown): string {
 }
 
 export function certBadge(domain: DomainWithExtra) {
+  if (domain.status === 'disabled') return <StatusBadge label="Paused" tone="neutral" />;
   if (!domain.ssl_enabled) return <StatusBadge label="HTTP only" tone="neutral" />;
   const cert = domain.certificate;
   if (!cert) return <StatusBadge label={domain.verified_at ? 'SSL pending' : 'Awaiting verification'} tone={domain.verified_at ? 'warning' : 'neutral'} />;
-  const tone = cert.status === 'active' ? 'success' : cert.status === 'internal' ? 'info' : cert.status === 'expired' ? 'danger' : 'warning';
-  const label = cert.status === 'active' ? 'SSL active' : cert.status === 'internal' ? 'Internal HTTP' : cert.status === 'expired' ? 'SSL expired' : cert.status === 'expiring' ? 'Renewing soon' : cert.status === 'error' ? 'SSL error' : 'SSL pending';
-  return <StatusBadge label={label} tone={tone} pulse={cert.status === 'pending'} />;
+  const tone = cert.status === 'active' ? 'success' : cert.status === 'internal' ? 'info' : cert.status === 'expired' || cert.status === 'error' ? 'danger' : 'warning';
+  const label = cert.status === 'active' ? 'SSL active' : cert.status === 'issuing' ? 'Issuing SSL' : cert.status === 'internal' ? 'Internal HTTP' : cert.status === 'expired' ? 'SSL expired' : cert.status === 'expiring' ? 'Renewing soon' : cert.status === 'error' ? 'SSL error' : 'SSL pending';
+  return <StatusBadge label={label} tone={tone} pulse={cert.status === 'pending' || cert.status === 'issuing'} />;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -96,9 +97,19 @@ export function AddDomainDialog({
   const selectedProject = projects.find((p) => p.id === form.project_id);
   const set = <K extends keyof AddForm>(key: K, value: AddForm[K]) => setForm((f) => ({ ...f, [key]: value }));
 
+  // Reset the form only when the dialog opens (or its preset target changes), never
+  // when the parent re-renders with a new `projects` array from a background refetch.
+  const projectsRef = React.useRef(projects);
+  React.useEffect(() => { projectsRef.current = projects; }, [projects]);
+  const wasOpenRef = React.useRef(false);
   React.useEffect(() => {
-    if (!open) return;
-    const project = projects.find((p) => p.id === initialProjectId);
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
+    const project = projectsRef.current.find((p) => p.id === initialProjectId);
     setForm({
       ...EMPTY_ADD_FORM,
       project_id: initialProjectId || '',
@@ -109,7 +120,7 @@ export function AddDomainDialog({
     });
     setZones([]);
     setShowAdvanced(false);
-  }, [open, defaultTarget, initialProjectId, initialHost, projects]);
+  }, [open, defaultTarget, initialProjectId, initialHost]);
 
   const projectChange = (id: string) => {
     const project = projects.find((p) => p.id === id);
@@ -136,20 +147,24 @@ export function AddDomainDialog({
     }
   };
 
-  const dnsModeChange = async (mode: AddForm['dns_mode']) => {
-    set('dns_mode', mode);
-    if (mode === 'cloudflare' && !form.cloudflare_account_id) {
-      const active = accounts.find((a) => a.status === 'active');
-      if (active) await accountChange(active.id);
-    }
-  };
-
-  React.useEffect(() => {
-    if (form.dns_mode !== 'cloudflare' || !form.cloudflare_account_id || zones.length === 0 || form.cloudflare_zone_id) return;
-    const host = form.host.trim().toLowerCase();
+  const selectMatchingZone = (hostValue: string, accountId = form.cloudflare_account_id, currentZoneId = form.cloudflare_zone_id) => {
+    if (!accountId || zones.length === 0 || currentZoneId) return;
+    const host = hostValue.trim().toLowerCase();
     const match = host ? zones.find((z) => host === z.name || host.endsWith(`.${z.name}`)) : undefined;
     if (match) set('cloudflare_zone_id', match.id);
-  }, [form.dns_mode, form.cloudflare_account_id, form.cloudflare_zone_id, form.host, zones]);
+  };
+
+  const dnsModeChange = async (mode: AddForm['dns_mode']) => {
+    set('dns_mode', mode);
+    if (mode === 'cloudflare') {
+      if (!form.cloudflare_account_id) {
+        const active = accounts.find((a) => a.status === 'active');
+        if (active) await accountChange(active.id);
+      } else {
+        selectMatchingZone(form.host, form.cloudflare_account_id, form.cloudflare_zone_id);
+      }
+    }
+  };
 
   const submit = async () => {
     if (!form.project_id || !form.host.trim()) { toast.error('Choose a project and enter a hostname'); return; }
@@ -189,7 +204,7 @@ export function AddDomainDialog({
               </NativeSelect>
             </Field>
             <Field label="Domain or subdomain" htmlFor="dom-host" required hint="No https:// or path. Wildcards like *.example.com are supported.">
-              <Input id="dom-host" className="font-mono text-[12.5px]" placeholder="app.example.com" value={form.host} onChange={(e) => set('host', e.target.value.toLowerCase())} />
+              <Input id="dom-host" className="font-mono text-[12.5px]" placeholder="app.example.com" value={form.host} onChange={(e) => { const value = e.target.value.toLowerCase(); set('host', value); selectMatchingZone(value); }} />
             </Field>
             <Field label="Route to container port" htmlFor="dom-port" hint="Defaults to the project's port."><Input id="dom-port" type="number" placeholder={String(selectedProject?.port || 3000)} value={form.target_port} onChange={(e) => set('target_port', e.target.value)} /></Field>
             <Field label="Domain type" htmlFor="dom-type"><NativeSelect id="dom-type" value={form.type} onChange={(e) => set('type', e.target.value as Domain['type'])}><option value="custom">Custom domain</option><option value="subdomain">Subdomain</option><option value="alias">Alias</option><option value="wildcard">Wildcard</option></NativeSelect></Field>
@@ -257,40 +272,44 @@ export function AddDomainDialog({
 
 type HeaderRow = { name: string; value: string };
 
-export function EditDomainDialog({
-  open, onOpenChange, domain, onUpdated,
-}: {
+export function EditDomainDialog(props: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   domain: DomainWithExtra | null;
   onUpdated: (domain: DomainWithExtra, message: string) => void;
 }) {
-  const [targetPort, setTargetPort] = React.useState('');
-  const [sslEnabled, setSslEnabled] = React.useState(true);
-  const [redirectHttps, setRedirectHttps] = React.useState(true);
-  const [pathPrefix, setPathPrefix] = React.useState('');
-  const [redirectTo, setRedirectTo] = React.useState('');
-  const [healthPath, setHealthPath] = React.useState('');
-  const [dnsTarget, setDnsTarget] = React.useState('');
-  const [headers, setHeaders] = React.useState<HeaderRow[]>([]);
-  const [submitting, setSubmitting] = React.useState(false);
+  if (!props.open || !props.domain) return null;
 
-  React.useEffect(() => {
-    if (!open || !domain) return;
-    setTargetPort(String(domain.target_port));
-    setSslEnabled(Boolean(domain.ssl_enabled));
-    setRedirectHttps(Boolean(domain.redirect_https));
-    setPathPrefix(domain.path_prefix || '');
-    setRedirectTo(domain.redirect_to || '');
-    setHealthPath(domain.health_path || '');
-    setDnsTarget((domain as DomainWithExtra).dns_target || '');
-    setHeaders(Object.entries(domain.custom_headers || {}).map(([name, value]) => ({ name, value: String(value) })));
-  }, [open, domain]);
+  return <EditDomainDialogContent onOpenChange={props.onOpenChange} domain={props.domain} onUpdated={props.onUpdated} />;
+}
+
+function EditDomainDialogContent({
+  onOpenChange, domain, onUpdated,
+}: {
+  onOpenChange: (open: boolean) => void;
+  domain: DomainWithExtra;
+  onUpdated: (domain: DomainWithExtra, message: string) => void;
+}) {
+  const [targetPort, setTargetPort] = React.useState(() => String(domain.target_port));
+  const [sslEnabled, setSslEnabled] = React.useState(() => Boolean(domain.ssl_enabled));
+  const [redirectHttps, setRedirectHttps] = React.useState(() => Boolean(domain.redirect_https));
+  const [pathPrefix, setPathPrefix] = React.useState(() => domain.path_prefix || '');
+  const [redirectTo, setRedirectTo] = React.useState(() => domain.redirect_to || '');
+  const [healthPath, setHealthPath] = React.useState(() => domain.health_path || '');
+  const [dnsTarget, setDnsTarget] = React.useState(() => domain.dns_target || '');
+  const [headers, setHeaders] = React.useState<HeaderRow[]>(() => Object.entries(domain.custom_headers || {}).map(([name, value]) => ({ name, value: String(value) })));
+  const [basicAuthEnabled, setBasicAuthEnabled] = React.useState(() => Boolean(domain.basic_auth_enabled));
+  const [basicAuthUsername, setBasicAuthUsername] = React.useState('');
+  const [basicAuthPassword, setBasicAuthPassword] = React.useState('');
+  const [rateLimitAvg, setRateLimitAvg] = React.useState(() => domain.rate_limit_avg ? String(domain.rate_limit_avg) : '');
+  const [rateLimitBurst, setRateLimitBurst] = React.useState(() => domain.rate_limit_burst ? String(domain.rate_limit_burst) : '');
+  const [ipAllowlistText, setIpAllowlistText] = React.useState(() => (domain.ip_allowlist || []).join(', '));
+  const [compressionEnabled, setCompressionEnabled] = React.useState(() => Boolean(domain.compression_enabled));
+  const [submitting, setSubmitting] = React.useState(false);
 
   const setHeader = (index: number, key: keyof HeaderRow, value: string) => setHeaders((rows) => rows.map((row, i) => (i === index ? { ...row, [key]: value } : row)));
 
   const submit = async () => {
-    if (!domain) return;
     const port = Number(targetPort);
     if (!Number.isInteger(port) || port < 1 || port > 65535) { toast.error('Enter a container port between 1 and 65535'); return; }
     if (redirectTo.trim()) {
@@ -311,6 +330,10 @@ export function EditDomainDialog({
     }
     setSubmitting(true);
     try {
+      const allowlist = ipAllowlistText
+        .split(/[\n,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
       const payload: Record<string, unknown> = {
         target_port: port,
         ssl_enabled: sslEnabled,
@@ -320,7 +343,16 @@ export function EditDomainDialog({
         health_path: healthPath.trim() || null,
         custom_headers: headerMap,
         dns_target: dnsTarget.trim() || null,
+        basic_auth_enabled: basicAuthEnabled,
+        rate_limit_avg: rateLimitAvg.trim() ? Number(rateLimitAvg) : null,
+        rate_limit_burst: rateLimitBurst.trim() ? Number(rateLimitBurst) : null,
+        ip_allowlist: allowlist.length > 0 ? allowlist : null,
+        compression_enabled: compressionEnabled,
       };
+      if (basicAuthUsername.trim() && basicAuthPassword) {
+        payload.basic_auth_username = basicAuthUsername.trim();
+        payload.basic_auth_password = basicAuthPassword;
+      }
       const res = await domainsApi.update(domain.id, payload);
       onUpdated(res.data as DomainWithExtra, res.message);
     } catch (error) {
@@ -331,12 +363,12 @@ export function EditDomainDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open onOpenChange={onOpenChange}>
       <DialogContent size="lg">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2"><Settings2 className="size-4 text-primary" /> Edit vhost &amp; HTTPS</DialogTitle>
           <DialogDescription>
-            {domain ? <><span className="font-mono text-foreground">{domain.host}</span> → container port {domain.target_port}. Changes are applied to the live container without downtime through Traefik.</> : null}
+            <span className="font-mono text-foreground">{domain.host}</span> → container port {domain.target_port}. Changes are applied to the live container without downtime through Traefik.
           </DialogDescription>
         </DialogHeader>
         <DialogBody className="space-y-5">
@@ -369,13 +401,82 @@ export function EditDomainDialog({
             </label>
           </div>
 
+          <div className="space-y-3 rounded-xl border border-border bg-surface-2/30 p-4">
+            <p className="text-[13px] font-semibold">Security &amp; traffic protection (Traefik middlewares)</p>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-card p-3">
+                <span><span className="block text-[12.5px] font-medium">HTTP Basic Auth</span><span className="block text-[11px] text-muted-foreground">{domain?.basic_auth_configured ? 'Credentials stored · toggle or replace below' : 'Require username & password'}</span></span>
+                <Switch checked={basicAuthEnabled} onCheckedChange={setBasicAuthEnabled} />
+              </label>
+              <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-card p-3">
+                <span><span className="block text-[12.5px] font-medium">Gzip / Brotli compression</span><span className="block text-[11px] text-muted-foreground">Compress HTTP responses at edge</span></span>
+                <Switch checked={compressionEnabled} onCheckedChange={setCompressionEnabled} />
+              </label>
+            </div>
+            {basicAuthEnabled ? (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="Basic Auth username" htmlFor="edit-ba-user" hint={domain?.basic_auth_configured ? 'Leave blank to keep existing credentials.' : 'Required when enabling Basic Auth.'}>
+                  <Input id="edit-ba-user" placeholder="admin" autoComplete="off" value={basicAuthUsername} onChange={(e) => setBasicAuthUsername(e.target.value)} />
+                </Field>
+                <Field label="Basic Auth password" htmlFor="edit-ba-pass">
+                  <PasswordInput id="edit-ba-pass" autoComplete="new-password" placeholder={domain?.basic_auth_configured ? '•••••••• (unchanged)' : 'Enter password'} value={basicAuthPassword} onChange={(e) => setBasicAuthPassword(e.target.value)} />
+                </Field>
+              </div>
+            ) : null}
+            <div className="grid gap-3 sm:grid-cols-3">
+              <Field label="Rate limit (req/sec)" htmlFor="edit-rl-avg" hint="Empty = unlimited.">
+                <Input id="edit-rl-avg" type="number" min={1} placeholder="e.g. 60" value={rateLimitAvg} onChange={(e) => setRateLimitAvg(e.target.value)} />
+              </Field>
+              <Field label="Rate burst" htmlFor="edit-rl-burst" hint="Defaults to 2× average.">
+                <Input id="edit-rl-burst" type="number" min={1} placeholder="e.g. 120" value={rateLimitBurst} onChange={(e) => setRateLimitBurst(e.target.value)} />
+              </Field>
+              <Field label="IP allowlist (CIDRs)" htmlFor="edit-ip-allow" hint="Comma-separated, e.g. 1.2.3.4/32">
+                <Input id="edit-ip-allow" className="font-mono text-xs" placeholder="Any IP" value={ipAllowlistText} onChange={(e) => setIpAllowlistText(e.target.value)} />
+              </Field>
+            </div>
+          </div>
+
           <div className="space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <p className="text-[13px] font-medium">Custom response headers</p>
                 <p className="text-xs text-muted-foreground">Add headers Traefik returns with every response for this vhost (for example HSTS, X-Frame-Options or CORS).</p>
               </div>
-              <Button type="button" variant="secondary" size="xs" onClick={() => setHeaders((rows) => [...rows, { name: '', value: '' }])}><Plus /> Add header</Button>
+              <div className="flex flex-wrap gap-1.5">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setHeaders((rows) => {
+                    const existing = new Set(rows.map((r) => r.name.toLowerCase()));
+                    const presets: HeaderRow[] = [
+                      { name: 'Strict-Transport-Security', value: 'max-age=31536000; includeSubDomains' },
+                      { name: 'X-Content-Type-Options', value: 'nosniff' },
+                      { name: 'X-Frame-Options', value: 'SAMEORIGIN' },
+                      { name: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+                    ].filter((p) => !existing.has(p.name.toLowerCase()));
+                    return [...rows, ...presets];
+                  })}
+                >
+                  + Security preset
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setHeaders((rows) => {
+                    const existing = new Set(rows.map((r) => r.name.toLowerCase()));
+                    const cors: HeaderRow[] = [
+                      { name: 'Access-Control-Allow-Origin', value: '*' },
+                      { name: 'Access-Control-Allow-Methods', value: 'GET, POST, PUT, PATCH, DELETE, OPTIONS' },
+                    ].filter((p) => !existing.has(p.name.toLowerCase()));
+                    return [...rows, ...cors];
+                  })}
+                >
+                  + CORS
+                </Button>
+                <Button type="button" variant="secondary" size="xs" onClick={() => setHeaders((rows) => [...rows, { name: '', value: '' }])}><Plus /> Add header</Button>
+              </div>
             </div>
             {headers.length === 0 ? (
               <p className="rounded-xl border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground">No custom response headers.</p>
@@ -405,10 +506,20 @@ export function EditDomainDialog({
 /* Quick connect domain from a project                                         */
 /* -------------------------------------------------------------------------- */
 
-export function ConnectDomainDialog({
-  open, onOpenChange, project, onChanged,
-}: {
+export function ConnectDomainDialog(props: {
   open: boolean;
+  onOpenChange: (open: boolean) => void;
+  project: { id: string; name: string; port: number; health_path?: string | null };
+  onChanged: () => void;
+}) {
+  if (!props.open) return null;
+
+  return <ConnectDomainDialogContent onOpenChange={props.onOpenChange} project={props.project} onChanged={props.onChanged} />;
+}
+
+function ConnectDomainDialogContent({
+  onOpenChange, project, onChanged,
+}: {
   onOpenChange: (open: boolean) => void;
   project: { id: string; name: string; port: number; health_path?: string | null };
   onChanged: () => void;
@@ -418,15 +529,6 @@ export function ConnectDomainDialog({
   const [domain, setDomain] = React.useState<DomainWithExtra | null>(null);
   const [message, setMessage] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
-
-  React.useEffect(() => {
-    if (!open) return;
-    setHost('');
-    setBusy(null);
-    setDomain(null);
-    setMessage(null);
-    setError(null);
-  }, [open]);
 
   const verify = async (target: DomainWithExtra) => {
     setBusy('verify');
@@ -492,7 +594,7 @@ export function ConnectDomainDialog({
   const target = propagation?.expected || domain?.dns_target_resolved || (domain?.dns_target ?? '') || 'your server public IP';
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open onOpenChange={onOpenChange}>
       <DialogContent size="md">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2"><Globe2 className="size-4 text-primary" /> Connect a domain</DialogTitle>

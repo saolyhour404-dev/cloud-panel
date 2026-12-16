@@ -9,6 +9,7 @@ import { cn, DEPLOYMENT_STATUS_LABELS, formatDate, formatDuration, getErrorMessa
 import type { Deployment } from '@cloud-panel/types';
 import { deploymentsApi, projectsApi } from '@/lib/api';
 import { PageHeader, EmptyState, ErrorState, TableSkeleton, RuntimeMark, ConfirmDialog } from '@/components/shared';
+import { AutoScrollLogBox } from '@/components/log-viewer';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { StatusBadge } from '@/components/ui/badge';
@@ -31,13 +32,20 @@ export default function DeploymentsPage() {
   const query = useQuery({
     queryKey: ['deployments', { page, status, search: debounced }],
     queryFn: () => deploymentsApi.global({ page, status: status === 'all' ? undefined : status, search: debounced, per_page: 15 }),
-    refetchInterval: 5000,
+    refetchInterval: (q) => {
+      const rows = (q.state.data as { data?: Deployment[] } | undefined)?.data ?? [];
+      return rows.some((d) => ACTIVE.includes(d.status)) ? 3000 : false;
+    },
+    refetchIntervalInBackground: false,
   });
+  const [showFullLog, setShowFullLog] = React.useState(false);
+  const [autoScroll, setAutoScroll] = React.useState(true);
   const detail = useQuery({
     queryKey: ['deployment', selected?.id, selected?.project_id],
     queryFn: () => projectsApi.deployment(selected!.project_id, selected!.id),
     enabled: Boolean(selected),
-    refetchInterval: (q) => (ACTIVE.includes((q.state.data as Deployment | undefined)?.status || '') ? 2000 : false),
+    refetchInterval: (q) => (ACTIVE.includes((q.state.data as Deployment | undefined)?.status || '') ? 2500 : false),
+    refetchIntervalInBackground: false,
   });
   const rollback = useMutation({
     mutationFn: (d: Deployment) => projectsApi.rollback(d.project_id, d.id),
@@ -77,7 +85,7 @@ export default function DeploymentsPage() {
                     <TD><span className="text-xs text-muted-foreground">{d.triggered_by || 'System'}</span></TD>
                     <TD><span className="whitespace-nowrap text-xs text-muted-foreground">{relativeTime(d.created_at)}</span></TD>
                     <TD><span className="font-mono text-xs text-muted-foreground">{d.duration_seconds !== null && d.duration_seconds !== undefined ? formatDuration(d.duration_seconds) : ACTIVE.includes(d.status) ? 'running' : '—'}</span></TD>
-                    <TD className="pr-5 text-right"><div className="flex justify-end gap-1.5"><Button variant="secondary" size="sm" onClick={() => setSelected(d)}><ScrollText /> Logs</Button>{d.status === 'success' && d.image_tag ? <Button variant="outline" size="sm" onClick={() => setRollbackTarget(d)}><History /> Rollback</Button> : null}</div></TD>
+                    <TD className="pr-5 text-right"><div className="flex justify-end gap-1.5"><Button variant="secondary" size="sm" onClick={() => { setAutoScroll(true); setSelected(d); }}><ScrollText /> Logs</Button>{d.status === 'success' && d.image_tag ? <Button variant="outline" size="sm" onClick={() => setRollbackTarget(d)}><History /> Rollback</Button> : null}</div></TD>
                   </TR>
                 ))}
               </TBody>
@@ -87,22 +95,45 @@ export default function DeploymentsPage() {
         )}
       </Card>
 
-      <Dialog open={Boolean(selected)} onOpenChange={(open) => !open && setSelected(null)}>
+      <Dialog open={Boolean(selected)} onOpenChange={(open) => { if (!open) { setSelected(null); setShowFullLog(false); } }}>
         <DialogContent size="xl" className="h-[86vh]">
           <DialogHeader>
             <DialogTitle className="flex flex-wrap items-center gap-2">Deployment #{selected?.number} — {selected?.project?.name} {detail.data ? <StatusBadge label={DEPLOYMENT_STATUS_LABELS[detail.data.status] || detail.data.status} tone={PROJECT_STATUS_TONES[detail.data.status] || 'neutral'} pulse={ACTIVE.includes(detail.data.status)} /> : null}</DialogTitle>
             <DialogDescription>{formatDate(selected?.created_at || null)} · triggered by {selected?.triggered_by || 'system'}{selected?.commit_message ? ` · ${selected.commit_message}` : ''}</DialogDescription>
           </DialogHeader>
           {detail.data && ACTIVE.includes(detail.data.status) ? <div className="border-b border-border bg-primary/[0.04] px-6 py-3"><div className="mb-2 flex items-center justify-between text-xs"><span className="font-medium text-primary">{detail.data.step || 'In progress'}</span><span className="font-mono text-muted-foreground">{detail.data.progress}%</span></div><Progress value={detail.data.progress} /></div> : null}
-          <DialogBody className="min-h-0 flex-1 bg-[#07080d] p-0">
-            {detail.isLoading ? <div className="space-y-3 p-5">{[...Array(8)].map((_, i) => <Skeleton key={i} className="h-4 w-full bg-white/10" />)}</div> : detail.data ? (
-              <div className="p-5 font-mono text-[12.5px] leading-relaxed text-slate-300">
-                {detail.data.error_message ? <div className="mb-4 rounded-xl border border-red-400/25 bg-red-400/10 px-4 py-3 text-red-300"><span className="font-semibold">Error:</span> {detail.data.error_message}</div> : null}
-                <pre className="whitespace-pre-wrap break-words">{detail.data.build_logs || 'No build logs recorded.'}</pre>
-              </div>
-            ) : <div className="p-5 text-sm text-red-300">{getErrorMessage(detail.error)}</div>}
+          <DialogBody className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#07080d] p-0">
+            {detail.isLoading ? <div className="space-y-3 p-5">{[...Array(8)].map((_, i) => <Skeleton key={i} className="h-4 w-full bg-white/10" />)}</div> : detail.data ? (() => {
+              const fullLog = detail.data.build_logs || '';
+              const isLarge = fullLog.length > 60000;
+              const displayedLog = !showFullLog && isLarge ? fullLog.slice(-60000) : fullLog;
+              return (
+                <AutoScrollLogBox
+                  watchValue={displayedLog}
+                  autoScroll={autoScroll}
+                  onAutoScrollChange={setAutoScroll}
+                  scrollClassName="p-5 font-mono text-[12.5px] leading-relaxed text-slate-300"
+                >
+                  {detail.data.error_message ? <div className="mb-4 rounded-xl border border-red-400/25 bg-red-400/10 px-4 py-3 text-red-300"><span className="font-semibold">Error:</span> {detail.data.error_message}</div> : null}
+                  {isLarge && !showFullLog ? (
+                    <div className="mb-3 flex items-center justify-between rounded-lg border border-white/10 bg-white/[0.04] px-3 py-2 text-xs text-slate-400">
+                      <span>Showing latest 60 KB of {Math.round(fullLog.length / 1024)} KB to keep the browser fast.</span>
+                      <Button size="xs" variant="secondary" onClick={() => setShowFullLog(true)}>Show full log</Button>
+                    </div>
+                  ) : null}
+                  <pre className="whitespace-pre-wrap break-words">{displayedLog || 'No build logs recorded.'}</pre>
+                </AutoScrollLogBox>
+              );
+            })() : <div className="p-5 text-sm text-red-300">{getErrorMessage(detail.error)}</div>}
           </DialogBody>
-          <DialogFooter><Button variant="secondary" onClick={() => setSelected(null)}>Close</Button>{detail.data?.status === 'success' && detail.data.image_tag ? <Button onClick={() => { setRollbackTarget(detail.data!); setSelected(null); }}><History /> Roll back to this version</Button> : null}</DialogFooter>
+          <DialogFooter>
+            <label className="mr-auto flex h-8 cursor-pointer items-center gap-2 rounded-lg border border-border bg-surface/60 px-2.5 text-xs text-muted-foreground">
+              <input type="checkbox" checked={autoScroll} onChange={(e) => setAutoScroll(e.target.checked)} className="size-3.5 accent-[#7c5cff]" />
+              Auto-scroll
+            </label>
+            <Button variant="secondary" onClick={() => setSelected(null)}>Close</Button>
+            {detail.data?.status === 'success' && detail.data.image_tag ? <Button onClick={() => { setRollbackTarget(detail.data!); setSelected(null); }}><History /> Roll back to this version</Button> : null}
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 

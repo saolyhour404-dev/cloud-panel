@@ -31,7 +31,9 @@ class PollInfrastructureCommand extends Command
         foreach (DatabaseInstance::with('node')->whereNotIn('status', ['provisioning'])->get() as $database) {
             $databases->refreshHealth($database);
         }
-        foreach (GameServer::with(['node', 'template'])->whereNotIn('status', ['installing', 'starting', 'stopping'])->get() as $server) {
+        // `starting` must be refreshed too: otherwise a container that was briefly
+        // `restarting` when polled would stay `starting` forever once it comes up.
+        foreach (GameServer::with(['node', 'template'])->whereNotIn('status', ['installing', 'stopping'])->get() as $server) {
             $games->refreshStatus($server);
         }
 
