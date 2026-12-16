@@ -987,6 +987,7 @@ class ProjectController extends Controller
             'image' => ['sometimes', 'nullable', 'string', 'max:300'],
             'source_token' => ['sometimes', 'nullable', 'string', 'max:2000'],
             'build_config' => ['sometimes', 'array'],
+            'build_config.custom_nginx_config' => ['sometimes', 'nullable', 'string', 'max:65536'],
             'addons' => ['sometimes', 'array', 'max:'.count(AddonService::ids())],
             'addons.*' => ['string', 'distinct', Rule::in(AddonService::ids())],
             'start_command' => ['sometimes', 'nullable', 'string', 'max:4000'],

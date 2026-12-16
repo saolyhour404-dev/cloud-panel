@@ -928,6 +928,11 @@ class DeploymentService
     {
         $env = $this->buildEnv($project, $runtime);
         $domains = $project->domains()->whereNotIn('status', ['disabled', 'error'])->get();
+        foreach ($domains as $d) {
+            if ($d->has_custom_ssl || ! empty($d->proxy_routes)) {
+                $this->domains->syncDynamicConfig($d);
+            }
+        }
         $labels = array_merge($this->traefik->baseLabels(), $this->traefik->labelsForProject($project, $domains), [
             'cloud-panel.project' => $project->id,
             'cloud-panel.project_slug' => $project->slug,
@@ -1202,6 +1207,11 @@ class DeploymentService
                 }
             }
             $domains = $project->domains()->whereNotIn('status', ['disabled', 'error'])->get();
+            foreach ($domains as $d) {
+                if ($d->has_custom_ssl || ! empty($d->proxy_routes)) {
+                    $this->domains->syncDynamicConfig($d);
+                }
+            }
             $labels = array_merge($this->traefik->baseLabels(), $this->traefik->labelsForProject($project, $domains), [
                 'cloud-panel.project' => $project->id,
                 'cloud-panel.project_slug' => $project->slug,

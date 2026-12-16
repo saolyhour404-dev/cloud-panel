@@ -82,3 +82,35 @@ describe('DockerService.runContainer', () => {
     });
   });
 });
+
+describe('DockerService.syncTraefikDynamicConfig', () => {
+  it('writes and removes dynamic YAML and custom TLS certificate files safely', async () => {
+    const dynamicDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cp-traefik-dyn-'));
+    const service = new DockerService(loadConfig({ token: 'x'.repeat(32), traefikDynamicDir: dynamicDir }));
+
+    try {
+      const written = await service.syncTraefikDynamicConfig({
+        key: 'cp-domain-1234',
+        yaml: 'http:\n  routers:\n    demo:\n      rule: Host(`example.com`)\n',
+        certPem: '-----BEGIN CERTIFICATE-----\nFAKECERT\n-----END CERTIFICATE-----',
+        keyPem: '-----BEGIN PRIVATE KEY-----\nFAKEKEY\n-----END PRIVATE KEY-----',
+      });
+      expect(written.removed).toBe(false);
+      expect(written.configPath).toBe(path.join(dynamicDir, 'cp-domain-1234.yml'));
+      expect(fs.readFileSync(path.join(dynamicDir, 'cp-domain-1234.yml'), 'utf8')).toContain('Host(`example.com`)');
+      expect(fs.readFileSync(path.join(dynamicDir, 'certs', 'cp-domain-1234.crt'), 'utf8')).toContain('FAKECERT');
+      expect(fs.readFileSync(path.join(dynamicDir, 'certs', 'cp-domain-1234.key'), 'utf8')).toContain('FAKEKEY');
+
+      const removed = await service.removeTraefikDynamicConfig('cp-domain-1234');
+      expect(removed.removed).toBe(true);
+      expect(fs.existsSync(path.join(dynamicDir, 'cp-domain-1234.yml'))).toBe(false);
+      expect(fs.existsSync(path.join(dynamicDir, 'certs', 'cp-domain-1234.crt'))).toBe(false);
+      expect(fs.existsSync(path.join(dynamicDir, 'certs', 'cp-domain-1234.key'))).toBe(false);
+
+      await expect(service.syncTraefikDynamicConfig({ key: 'panel-tls', yaml: 'tls: {}' })).rejects.toThrow(/Invalid Traefik dynamic config key/i);
+      await expect(service.syncTraefikDynamicConfig({ key: '../escape', yaml: 'tls: {}' })).rejects.toThrow(/Invalid Traefik dynamic config key/i);
+    } finally {
+      fs.rmSync(dynamicDir, { recursive: true, force: true });
+    }
+  });
+});

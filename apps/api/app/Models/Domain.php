@@ -13,8 +13,8 @@ class Domain extends Model
     use HasUuids;
 
     protected $fillable = [
-        'project_id', 'host', 'type', 'target_port', 'protocol', 'redirect_to', 'redirect_https', 'ssl_enabled',
-        'path_prefix', 'custom_headers', 'websocket', 'basic_auth_enabled', 'basic_auth_users',
+        'project_id', 'host', 'aliases', 'type', 'target_port', 'protocol', 'redirect_to', 'redirect_https', 'ssl_enabled',
+        'path_prefix', 'proxy_routes', 'custom_headers', 'websocket', 'basic_auth_enabled', 'basic_auth_users',
         'rate_limit_avg', 'rate_limit_burst', 'ip_allowlist', 'compression_enabled',
         'custom_ssl_cert', 'custom_ssl_key',
         'health_path', 'verification_token', 'verified_at',
@@ -29,6 +29,8 @@ class Domain extends Model
     protected function casts(): array
     {
         return [
+            'aliases' => 'array',
+            'proxy_routes' => 'array',
             'target_port' => 'integer',
             'redirect_https' => 'boolean',
             'ssl_enabled' => 'boolean',
@@ -56,6 +58,24 @@ class Domain extends Model
     public function getBasicAuthConfiguredAttribute(): bool
     {
         return ! empty($this->attributes['basic_auth_users']);
+    }
+
+    /** @return list<string> */
+    public function allHosts(): array
+    {
+        $primary = strtolower(rtrim(trim((string) $this->host), '.'));
+        $hosts = $primary !== '' ? [$primary] : [];
+        foreach (is_array($this->aliases) ? $this->aliases : [] as $alias) {
+            if (! is_string($alias)) {
+                continue;
+            }
+            $clean = strtolower(rtrim(trim($alias), '.'));
+            if ($clean !== '' && ! in_array($clean, $hosts, true)) {
+                $hosts[] = $clean;
+            }
+        }
+
+        return $hosts;
     }
 
     public function project(): BelongsTo

@@ -4,10 +4,10 @@ import * as React from 'react';
 import Link from 'next/link';
 import { toast } from 'sonner';
 import {
-  AlertTriangle, CheckCircle2, Cloud, Globe2, Loader2, Lock, Plus, RefreshCw, Settings2, ShieldCheck, Trash2, Unlock,
+  AlertTriangle, CheckCircle2, Cloud, Code2, FileCode2, Globe2, Loader2, Lock, Plus, RefreshCw, Route, Settings2, ShieldAlert, ShieldCheck, Trash2, Unlock, Upload,
 } from 'lucide-react';
-import { getErrorMessage } from '@cloud-panel/shared';
-import type { CloudflareAccount, CloudflareZone, Domain, Project } from '@cloud-panel/types';
+import { cn, formatDate, getErrorMessage, relativeTime } from '@cloud-panel/shared';
+import type { CloudflareAccount, CloudflareZone, Domain, DomainProxyRoute, LiveSslCheck, Project } from '@cloud-panel/types';
 import { ApiError, cloudflareApi, domainsApi } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Badge, StatusBadge } from '@/components/ui/badge';
@@ -271,6 +271,116 @@ export function AddDomainDialog({
 /* -------------------------------------------------------------------------- */
 
 type HeaderRow = { name: string; value: string };
+type ProxyRouteRow = {
+  path: string;
+  target: string;
+  read_timeout: string;
+  strip_prefix: boolean;
+  pass_host_header: boolean;
+};
+
+export function parseNginxVhostConfig(raw: string, primaryHost: string): {
+  aliases: string[];
+  ssl_enabled?: boolean;
+  redirect_https?: boolean;
+  proxy_routes: ProxyRouteRow[];
+  custom_headers: HeaderRow[];
+} {
+  const aliases: string[] = [];
+  const serverNameMatch = raw.match(/server_name\s+([^;]+);/i);
+  if (serverNameMatch) {
+    const primary = primaryHost.trim().toLowerCase();
+    for (const token of serverNameMatch[1].trim().split(/\s+/)) {
+      const clean = token.trim().toLowerCase().replace(/\.$/, '');
+      if (clean && clean !== '_' && clean !== primary && !aliases.includes(clean) && /^(\*\.)?([a-z0-9-]+\.)+[a-z][a-z0-9-]{1,62}$/.test(clean)) {
+        aliases.push(clean);
+      }
+    }
+  }
+
+  const hasSsl = /\blisten\s+(?:\[::\]:)?443\b|\bssl_certificate\b|\{\{ssl_certificate\}\}/i.test(raw);
+  const hasHttpsRedirect = /if\s*\(\s*\$scheme\s*!=\s*["']?https["']?\s*\)|return\s+30[1278]\s+https:\/\//i.test(raw);
+
+  const proxy_routes: ProxyRouteRow[] = [];
+  const locRegex = /location\s+(?:(\^~|=|~\*|~)\s+)?([^\s{]+)\s*\{([^}]*)\}/gi;
+  let m: RegExpExecArray | null;
+  while ((m = locRegex.exec(raw)) !== null) {
+    const locPath = m[2].trim();
+    const body = m[3];
+    const passMatch = body.match(/proxy_pass\s+(https?:\/\/[^\s;]+)\s*;/i);
+    if (!passMatch) continue;
+    if (!locPath.startsWith('/')) continue;
+    const timeoutMatch = body.match(/proxy_read_timeout\s+(\d+)\s*s?\s*;/i);
+    const hasHostHeader = !/proxy_set_header\s+Host\s+/i.test(body) || /proxy_set_header\s+Host\s+\$host/i.test(body);
+    const target = passMatch[1].replace(/\/+$/, '');
+    if (!proxy_routes.some((r) => r.path === locPath)) {
+      proxy_routes.push({
+        path: locPath,
+        target,
+        read_timeout: timeoutMatch ? timeoutMatch[1] : '120',
+        strip_prefix: false,
+        pass_host_header: hasHostHeader,
+      });
+    }
+  }
+
+  const custom_headers: HeaderRow[] = [];
+  const headerRegex = /add_header\s+([A-Za-z0-9-]+)\s+["']?([^;"'\n]+)["']?(?:\s+always)?\s*;/gi;
+  while ((m = headerRegex.exec(raw)) !== null) {
+    const name = m[1].trim();
+    const value = m[2].trim();
+    if (name && !custom_headers.some((h) => h.name.toLowerCase() === name.toLowerCase())) {
+      custom_headers.push({ name, value });
+    }
+  }
+
+  return {
+    aliases,
+    ssl_enabled: hasSsl ? true : undefined,
+    redirect_https: hasHttpsRedirect ? true : undefined,
+    proxy_routes,
+    custom_headers,
+  };
+}
+
+function buildVhostPreview(opts: {
+  host: string;
+  aliases: string[];
+  targetPort: string;
+  sslEnabled: boolean;
+  redirectHttps: boolean;
+  hasCustomSsl?: boolean;
+  proxyRoutes: ProxyRouteRow[];
+  headers: HeaderRow[];
+}): string {
+  const names = [opts.host, ...opts.aliases].filter(Boolean).join(' ');
+  const lines: string[] = ['server {', '  listen 80;', '  listen [::]:80;'];
+  if (opts.sslEnabled) {
+    lines.push('  listen 443 ssl http2;', '  listen [::]:443 ssl http2;');
+    lines.push(opts.hasCustomSsl ? '  # SSL: Imported custom certificate (Traefik dynamic TLS)' : '  # SSL: Automatic Let\'s Encrypt (Traefik ACME)');
+  }
+  lines.push(`  server_name ${names};`);
+  if (opts.sslEnabled && opts.redirectHttps) {
+    lines.push('', '  if ($scheme != "https") {', '    rewrite ^ https://$host$request_uri permanent;', '  }');
+  }
+  for (const h of opts.headers) {
+    if (h.name.trim()) lines.push(`  add_header ${h.name.trim()} "${h.value.trim()}";`);
+  }
+  for (const r of opts.proxyRoutes) {
+    if (!r.path.trim() || !r.target.trim()) continue;
+    lines.push('', `  location ^~ ${r.path.trim()} {`, `    proxy_pass ${r.target.trim()};`, '    proxy_http_version 1.1;');
+    if (r.pass_host_header) lines.push('    proxy_set_header Host $host;');
+    lines.push(
+      '    proxy_set_header X-Real-IP $remote_addr;',
+      '    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
+      '    proxy_set_header X-Forwarded-Proto $scheme;',
+      `    proxy_read_timeout ${Number(r.read_timeout) || 120}s;`,
+      '  }',
+    );
+  }
+  lines.push('', '  location / {', `    # Routed via Traefik to project container port ${opts.targetPort || '8080'}`, '  }', '}');
+  return lines.join('\n');
+}
 
 export function EditDomainDialog(props: {
   open: boolean;
@@ -291,12 +401,22 @@ function EditDomainDialogContent({
   onUpdated: (domain: DomainWithExtra, message: string) => void;
 }) {
   const [targetPort, setTargetPort] = React.useState(() => String(domain.target_port));
+  const [aliasesText, setAliasesText] = React.useState(() => (domain.aliases || []).join(', '));
   const [sslEnabled, setSslEnabled] = React.useState(() => Boolean(domain.ssl_enabled));
   const [redirectHttps, setRedirectHttps] = React.useState(() => Boolean(domain.redirect_https));
   const [pathPrefix, setPathPrefix] = React.useState(() => domain.path_prefix || '');
   const [redirectTo, setRedirectTo] = React.useState(() => domain.redirect_to || '');
   const [healthPath, setHealthPath] = React.useState(() => domain.health_path || '');
   const [dnsTarget, setDnsTarget] = React.useState(() => domain.dns_target || '');
+  const [proxyRoutes, setProxyRoutes] = React.useState<ProxyRouteRow[]>(() =>
+    (domain.proxy_routes || []).map((r: DomainProxyRoute) => ({
+      path: r.path || '',
+      target: r.target || '',
+      read_timeout: String(r.read_timeout ?? 120),
+      strip_prefix: Boolean(r.strip_prefix),
+      pass_host_header: r.pass_host_header !== false,
+    })),
+  );
   const [headers, setHeaders] = React.useState<HeaderRow[]>(() => Object.entries(domain.custom_headers || {}).map(([name, value]) => ({ name, value: String(value) })));
   const [basicAuthEnabled, setBasicAuthEnabled] = React.useState(() => Boolean(domain.basic_auth_enabled));
   const [basicAuthUsername, setBasicAuthUsername] = React.useState('');
@@ -305,9 +425,55 @@ function EditDomainDialogContent({
   const [rateLimitBurst, setRateLimitBurst] = React.useState(() => domain.rate_limit_burst ? String(domain.rate_limit_burst) : '');
   const [ipAllowlistText, setIpAllowlistText] = React.useState(() => (domain.ip_allowlist || []).join(', '));
   const [compressionEnabled, setCompressionEnabled] = React.useState(() => Boolean(domain.compression_enabled));
+  const [importOpen, setImportOpen] = React.useState(false);
+  const [nginxImportText, setNginxImportText] = React.useState('');
+  const [previewOpen, setPreviewOpen] = React.useState(false);
   const [submitting, setSubmitting] = React.useState(false);
 
   const setHeader = (index: number, key: keyof HeaderRow, value: string) => setHeaders((rows) => rows.map((row, i) => (i === index ? { ...row, [key]: value } : row)));
+  const setProxyRoute = <K extends keyof ProxyRouteRow>(index: number, key: K, value: ProxyRouteRow[K]) =>
+    setProxyRoutes((rows) => rows.map((row, i) => (i === index ? { ...row, [key]: value } : row)));
+
+  const parsedAliases = React.useMemo(
+    () => aliasesText.split(/[\s,]+/).map((s) => s.trim().toLowerCase().replace(/\.$/, '')).filter((s) => Boolean(s) && s !== domain.host),
+    [aliasesText, domain.host],
+  );
+
+  const applyNginxImport = () => {
+    if (!nginxImportText.trim()) { toast.error('Paste an Nginx server { ... } block first'); return; }
+    const parsed = parseNginxVhostConfig(nginxImportText, domain.host);
+    if (parsed.aliases.length > 0) {
+      const merged = Array.from(new Set([...parsedAliases, ...parsed.aliases]));
+      setAliasesText(merged.join(', '));
+    }
+    if (parsed.ssl_enabled !== undefined) setSslEnabled(parsed.ssl_enabled);
+    if (parsed.redirect_https !== undefined) setRedirectHttps(parsed.redirect_https);
+    if (parsed.proxy_routes.length > 0) {
+      setProxyRoutes((prev) => {
+        const next = [...prev];
+        for (const r of parsed.proxy_routes) {
+          const idx = next.findIndex((item) => item.path === r.path);
+          if (idx >= 0) next[idx] = r;
+          else next.push(r);
+        }
+        return next;
+      });
+    }
+    if (parsed.custom_headers.length > 0) {
+      setHeaders((prev) => {
+        const existing = new Set(prev.map((h) => h.name.toLowerCase()));
+        return [...prev, ...parsed.custom_headers.filter((h) => !existing.has(h.name.toLowerCase()))];
+      });
+    }
+    const parts: string[] = [];
+    if (parsed.aliases.length) parts.push(`${parsed.aliases.length} alias(es)`);
+    if (parsed.proxy_routes.length) parts.push(`${parsed.proxy_routes.length} proxy location(s)`);
+    if (parsed.custom_headers.length) parts.push(`${parsed.custom_headers.length} header(s)`);
+    toast.success('Parsed Nginx VHost config', {
+      description: parts.length ? `Imported ${parts.join(', ')}. Review and click Save vhost.` : 'Applied HTTPS/redirect settings. Review and click Save vhost.',
+    });
+    setImportOpen(false);
+  };
 
   const submit = async () => {
     const port = Number(targetPort);
@@ -320,6 +486,30 @@ function EditDomainDialogContent({
         toast.error('Forward URL must start with http:// or https://');
         return;
       }
+    }
+    const cleanProxyRoutes: DomainProxyRoute[] = [];
+    for (const row of proxyRoutes) {
+      const p = row.path.trim();
+      const t = row.target.trim();
+      if (!p && !t) continue;
+      if (!p.startsWith('/')) { toast.error(`Proxy path "${p}" must start with / (e.g. /api/)`); return; }
+      try {
+        const u = new URL(t);
+        if (!['http:', 'https:'].includes(u.protocol)) throw new Error('scheme');
+      } catch {
+        toast.error(`Proxy target "${t}" must be a valid http:// or https:// URL (e.g. http://167.254.241.39:50295)`);
+        return;
+      }
+      const timeout = Number(row.read_timeout || 120);
+      if (!Number.isInteger(timeout) || timeout < 1 || timeout > 3600) { toast.error('Read timeout must be between 1 and 3600 seconds'); return; }
+      cleanProxyRoutes.push({
+        path: p,
+        target: t.replace(/\/+$/, ''),
+        read_timeout: timeout,
+        strip_prefix: row.strip_prefix,
+        pass_host_header: row.pass_host_header,
+        websocket: true,
+      });
     }
     const headerMap: Record<string, string> = {};
     for (const row of headers) {
@@ -335,10 +525,12 @@ function EditDomainDialogContent({
         .map((s) => s.trim())
         .filter(Boolean);
       const payload: Record<string, unknown> = {
+        aliases: parsedAliases,
         target_port: port,
         ssl_enabled: sslEnabled,
         redirect_https: redirectHttps,
         path_prefix: pathPrefix.trim() || null,
+        proxy_routes: cleanProxyRoutes,
         redirect_to: redirectTo.trim() || null,
         health_path: healthPath.trim() || null,
         custom_headers: headerMap,
@@ -364,20 +556,69 @@ function EditDomainDialogContent({
 
   return (
     <Dialog open onOpenChange={onOpenChange}>
-      <DialogContent size="lg">
+      <DialogContent size="xl">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2"><Settings2 className="size-4 text-primary" /> Edit vhost &amp; HTTPS</DialogTitle>
-          <DialogDescription>
-            <span className="font-mono text-foreground">{domain.host}</span> → container port {domain.target_port}. Changes are applied to the live container without downtime through Traefik.
-          </DialogDescription>
+          <div className="flex flex-wrap items-center justify-between gap-2 pr-6">
+            <div>
+              <DialogTitle className="flex items-center gap-2"><Settings2 className="size-4 text-primary" /> Edit vhost &amp; HTTPS</DialogTitle>
+              <DialogDescription>
+                <span className="font-mono text-foreground">{domain.host}</span> → container port {domain.target_port}. Changes apply live via Traefik without downtime.
+              </DialogDescription>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Button type="button" variant="secondary" size="xs" onClick={() => setImportOpen((v) => !v)}>
+                <FileCode2 className="size-3.5" /> {importOpen ? 'Hide Nginx import' : 'Import Nginx VHost'}
+              </Button>
+              <Button type="button" variant="ghost" size="xs" onClick={() => setPreviewOpen((v) => !v)}>
+                <Code2 className="size-3.5" /> {previewOpen ? 'Hide preview' : 'Preview config'}
+              </Button>
+            </div>
+          </div>
         </DialogHeader>
         <DialogBody className="space-y-5">
+          {importOpen ? (
+            <div className="space-y-2.5 rounded-xl border border-primary/25 bg-primary/[0.04] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-[13px] font-semibold">Import from Nginx / CloudPanel VHost</p>
+                  <p className="text-xs text-muted-foreground">Paste an Nginx <code className="font-mono">server {'{ ... }'}</code> block to auto-fill aliases, HTTPS redirect, <code className="font-mono">location /api/ {'{ proxy_pass ... }'}</code> routes, timeouts, and headers.</p>
+                </div>
+              </div>
+              <Textarea
+                rows={7}
+                className="font-mono text-[11.5px]"
+                placeholder={'server {\n  server_name example.com www.example.com;\n  location ^~ /api/ {\n    proxy_pass http://167.254.241.39:50295;\n    proxy_read_timeout 120s;\n  }\n}'}
+                value={nginxImportText}
+                onChange={(e) => setNginxImportText(e.target.value)}
+              />
+              <div className="flex justify-end gap-2">
+                <Button type="button" variant="ghost" size="xs" onClick={() => setImportOpen(false)}>Cancel</Button>
+                <Button type="button" size="xs" onClick={applyNginxImport}>Parse &amp; apply to form</Button>
+              </div>
+            </div>
+          ) : null}
+
+          {previewOpen ? (
+            <div className="space-y-2 rounded-xl border border-border bg-surface-2/40 p-3.5">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-semibold text-foreground">Effective VHost summary (Nginx-equivalent view)</p>
+                <CopyButton value={buildVhostPreview({ host: domain.host, aliases: parsedAliases, targetPort, sslEnabled, redirectHttps, hasCustomSsl: domain.has_custom_ssl, proxyRoutes, headers })} />
+              </div>
+              <pre className="max-h-56 overflow-auto rounded-lg border border-border bg-card p-3 font-mono text-[11px] leading-relaxed text-foreground/90">
+                {buildVhostPreview({ host: domain.host, aliases: parsedAliases, targetPort, sslEnabled, redirectHttps, hasCustomSsl: domain.has_custom_ssl, proxyRoutes, headers })}
+              </pre>
+            </div>
+          ) : null}
+
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Target container port" htmlFor="edit-port" required hint="The port your app listens on inside the container.">
               <Input id="edit-port" type="number" value={targetPort} onChange={(e) => setTargetPort(e.target.value)} />
             </Field>
             <Field label="Path prefix" htmlFor="edit-prefix" hint="Optional. Only route requests below this path (e.g. /app).">
               <Input id="edit-prefix" className="font-mono" placeholder="/" value={pathPrefix} onChange={(e) => setPathPrefix(e.target.value)} />
+            </Field>
+            <Field label="Domain aliases (server_name)" htmlFor="edit-aliases" className="sm:col-span-2" hint="Optional comma or space-separated extra hostnames served by this same vhost (e.g. www.ksnrscanner.com). Make sure DNS points here too.">
+              <Input id="edit-aliases" className="font-mono text-[12.5px]" placeholder={`www.${domain.host.replace(/^www\./, '')}`} value={aliasesText} onChange={(e) => setAliasesText(e.target.value)} />
             </Field>
             <Field label="Forward this domain to" htmlFor="edit-redirect" className="sm:col-span-2" hint="Optional. Redirect all traffic instead of reaching the project.">
               <Input id="edit-redirect" placeholder="https://example.com" value={redirectTo} onChange={(e) => setRedirectTo(e.target.value)} />
@@ -392,13 +633,68 @@ function EditDomainDialogContent({
 
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface-2/40 p-3.5">
-              <span><span className="block text-[13px] font-medium">Automatic HTTPS (TLS)</span><span className="block text-xs text-muted-foreground">Let&apos;s Encrypt certificate via Traefik. Disable for HTTP-only.</span></span>
+              <span><span className="block text-[13px] font-medium">Automatic HTTPS (TLS)</span><span className="block text-xs text-muted-foreground">{domain.has_custom_ssl ? 'Using imported custom certificate. Disable for HTTP-only.' : 'Let\'s Encrypt certificate via Traefik. Disable for HTTP-only.'}</span></span>
               <Switch checked={sslEnabled} onCheckedChange={setSslEnabled} />
             </label>
             <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface-2/40 p-3.5">
               <span><span className="block text-[13px] font-medium">Force HTTPS</span><span className="block text-xs text-muted-foreground">Redirect HTTP traffic to HTTPS when TLS is enabled.</span></span>
               <Switch checked={redirectHttps} onCheckedChange={setRedirectHttps} />
             </label>
+          </div>
+
+          {/* Path-based Reverse Proxy Locations */}
+          <div className="space-y-3 rounded-xl border border-border bg-surface-2/30 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="flex items-center gap-1.5 text-[13px] font-semibold"><Route className="size-3.5 text-primary" /> Path reverse proxy locations (<code className="font-mono text-xs">proxy_pass</code>)</p>
+                <p className="text-xs text-muted-foreground">Forward specific paths (like <code className="font-mono">/api/</code>) to an external IP:port or backend service while <code className="font-mono">/</code> stays on this project.</p>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setProxyRoutes((rows) => [...rows, { path: '/api/', target: 'http://127.0.0.1:8000', read_timeout: '120', strip_prefix: false, pass_host_header: true }])}
+                >
+                  + /api/ preset
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="xs"
+                  onClick={() => setProxyRoutes((rows) => [...rows, { path: '', target: '', read_timeout: '120', strip_prefix: false, pass_host_header: true }])}
+                >
+                  <Plus /> Add location
+                </Button>
+              </div>
+            </div>
+            {proxyRoutes.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground">No custom proxy locations. All paths route directly to container port {targetPort || domain.target_port}.</p>
+            ) : (
+              <div className="space-y-2.5">
+                {proxyRoutes.map((row, index) => (
+                  <div key={index} className="space-y-2.5 rounded-xl border border-border bg-card p-3">
+                    <div className="grid gap-2 sm:grid-cols-[0.7fr_1.4fr_0.45fr_auto]">
+                      <Input aria-label="Location path" placeholder="/api/" className="font-mono text-[12.5px]" value={row.path} onChange={(e) => setProxyRoute(index, 'path', e.target.value)} />
+                      <Input aria-label="Proxy target URL" placeholder="http://167.254.241.39:50295" className="font-mono text-[12.5px]" value={row.target} onChange={(e) => setProxyRoute(index, 'target', e.target.value)} />
+                      <Input aria-label="Read timeout seconds" type="number" min={1} max={3600} placeholder="120s" className="font-mono text-[12.5px]" value={row.read_timeout} onChange={(e) => setProxyRoute(index, 'read_timeout', e.target.value)} />
+                      <Button type="button" variant="ghost" size="icon" aria-label="Remove location" onClick={() => setProxyRoutes((rows) => rows.filter((_, i) => i !== index))}><Trash2 /></Button>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
+                      <label className="flex items-center gap-2">
+                        <Switch checked={row.pass_host_header} onCheckedChange={(v) => setProxyRoute(index, 'pass_host_header', v)} />
+                        <span>Preserve <code className="font-mono">Host</code> header</span>
+                      </label>
+                      <label className="flex items-center gap-2">
+                        <Switch checked={row.strip_prefix} onCheckedChange={(v) => setProxyRoute(index, 'strip_prefix', v)} />
+                        <span>Strip path prefix before proxying</span>
+                      </label>
+                      <span className="ml-auto font-mono text-[11px]">Timeout: {Number(row.read_timeout) || 120}s</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="space-y-3 rounded-xl border border-border bg-surface-2/30 p-4">
@@ -824,6 +1120,385 @@ function ConnectDomainDialogContent({
               <Button loading={busy === 'verify'} onClick={() => void verify(domain)}><RefreshCw /> Verify again</Button>
             </>
           )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* SSL Certificate Manager (Let's Encrypt + Import Custom Certificate)         */
+/* -------------------------------------------------------------------------- */
+
+export function SslCertificateDialog({
+  domain,
+  open,
+  onOpenChange,
+  onChanged,
+  initialLiveSsl = null,
+}: {
+  domain: DomainWithExtra | null;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onChanged: (updated?: DomainWithExtra) => void;
+  initialLiveSsl?: LiveSslCheck | null;
+}) {
+  if (!open || !domain) return null;
+
+  return (
+    <SslCertificateDialogContent
+      key={domain.id}
+      domain={domain}
+      onOpenChange={onOpenChange}
+      onChanged={onChanged}
+      initialLiveSsl={initialLiveSsl}
+    />
+  );
+}
+
+function SslCertificateDialogContent({
+  domain: initialDomain,
+  onOpenChange,
+  onChanged,
+  initialLiveSsl,
+}: {
+  domain: DomainWithExtra;
+  onOpenChange: (open: boolean) => void;
+  onChanged: (updated?: DomainWithExtra) => void;
+  initialLiveSsl: LiveSslCheck | null;
+}) {
+  const [localDomain, setLocalDomain] = React.useState<DomainWithExtra | null>(null);
+  const [mode, setMode] = React.useState<'letsencrypt' | 'import'>(() => (initialDomain.has_custom_ssl ? 'import' : 'letsencrypt'));
+  const [localLiveSsl, setLocalLiveSsl] = React.useState<LiveSslCheck | null>(null);
+  const [certPem, setCertPem] = React.useState('');
+  const [keyPem, setKeyPem] = React.useState('');
+  const [caBundlePem, setCaBundlePem] = React.useState('');
+  const [busy, setBusy] = React.useState<'issue' | 'verify' | 'save-custom' | 'clear-custom' | null>(null);
+
+  const domain = localDomain ?? initialDomain;
+  const liveSsl = localLiveSsl ?? initialLiveSsl;
+
+  const readFileInto = (file: File | undefined, setter: (val: string) => void, label: string) => {
+    if (!file) return;
+    if (file.size > 128 * 1024) {
+      toast.error(`${label} file is too large (max 128 KB).`);
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      setter(String(reader.result || ''));
+      toast.success(`Loaded ${file.name}`);
+    };
+    reader.onerror = () => toast.error(`Could not read ${file.name}`);
+    reader.readAsText(file);
+  };
+
+  const handleIssueLetsEncrypt = async (switchFromCustom = false) => {
+    setBusy('issue');
+    try {
+      const res = await domainsApi.issueSsl(domain.id, { use_letsencrypt: switchFromCustom });
+      toast.success(switchFromCustom ? 'Switched to Let\'s Encrypt' : 'SSL certificate requested', {
+        description: res.message,
+        duration: 6000,
+      });
+      if (res.data.domain) {
+        setLocalDomain(res.data.domain as DomainWithExtra);
+        onChanged(res.data.domain as DomainWithExtra);
+      } else {
+        onChanged();
+      }
+      setLocalLiveSsl(res.data.live_ssl ?? null);
+      if (switchFromCustom) setMode('letsencrypt');
+    } catch (error) {
+      toast.error(domainErrorText(error));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleVerifyLive = async () => {
+    setBusy('verify');
+    try {
+      const res = await domainsApi.verifySsl(domain.id);
+      if (res.data.live_ssl?.valid) {
+        toast.success('SSL verified', { description: res.message, duration: 6000 });
+      } else {
+        toast.info('SSL verification check', { description: res.message, duration: 6000 });
+      }
+      if (res.data.domain) {
+        setLocalDomain(res.data.domain as DomainWithExtra);
+        onChanged(res.data.domain as DomainWithExtra);
+      } else {
+        onChanged();
+      }
+      setLocalLiveSsl(res.data.live_ssl ?? null);
+    } catch (error) {
+      toast.error(domainErrorText(error));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleImportCustom = async () => {
+    if (!certPem.trim() || !keyPem.trim()) {
+      toast.error('Provide both a Certificate PEM and a Private Key PEM.');
+      return;
+    }
+    setBusy('save-custom');
+    try {
+      const res = await domainsApi.saveCustomSsl(domain.id, {
+        certificate: certPem.trim(),
+        private_key: keyPem.trim(),
+        ca_bundle: caBundlePem.trim() || undefined,
+      });
+      toast.success('Custom SSL certificate installed', { description: res.message, duration: 6000 });
+      const updated = res.data as DomainWithExtra;
+      setLocalDomain(updated);
+      setCertPem('');
+      setKeyPem('');
+      setCaBundlePem('');
+      onChanged(updated);
+    } catch (error) {
+      toast.error(domainErrorText(error));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleClearCustom = async () => {
+    setBusy('clear-custom');
+    try {
+      const res = await domainsApi.saveCustomSsl(domain.id, { clear: true });
+      toast.success('Custom certificate removed', { description: res.message });
+      const updated = res.data as DomainWithExtra;
+      setLocalDomain(updated);
+      setMode('letsencrypt');
+      onChanged(updated);
+    } catch (error) {
+      toast.error(domainErrorText(error));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const hosts = [domain.host, ...(domain.aliases || [])];
+
+  return (
+    <Dialog open onOpenChange={onOpenChange}>
+      <DialogContent size="lg">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2"><Lock className="size-4 text-primary" /> SSL Certificate Manager</DialogTitle>
+          <DialogDescription>
+            <span className="font-mono text-foreground">{hosts.join(', ')}</span> · Issue a free Let&apos;s Encrypt certificate or import your own X.509 PEM certificate &amp; private key.
+          </DialogDescription>
+        </DialogHeader>
+        <DialogBody className="space-y-4">
+          {/* Summary header */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface-2/40 p-4">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono text-sm font-medium">{domain.host}</span>
+                {certBadge(domain)}
+                {domain.has_custom_ssl ? <Badge variant="purple" className="px-1.5 py-0 text-[10px]">Imported Cert</Badge> : domain.ssl_enabled ? <Badge variant="info" className="px-1.5 py-0 text-[10px]">Let&apos;s Encrypt</Badge> : null}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {domain.certificate?.issuer ? `Issuer: ${domain.certificate.issuer}` : 'No certificate active yet'}
+                {domain.certificate?.expires_at ? ` · Expires ${formatDate(domain.certificate.expires_at, false)} (${domain.certificate.days_remaining ?? '—'} days left)` : ''}
+              </p>
+            </div>
+            <Button size="sm" variant="secondary" disabled={!domain.ssl_enabled} loading={busy === 'verify'} onClick={() => void handleVerifyLive()}>
+              <ShieldCheck /> Verify Live TLS
+            </Button>
+          </div>
+
+          {domain.certificate?.error_message ? (
+            <div className="flex items-start gap-2.5 rounded-xl border border-danger/25 bg-danger/[0.06] px-4 py-3 text-xs leading-relaxed text-danger">
+              <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+              <span>{domain.certificate.error_message}</span>
+            </div>
+          ) : null}
+
+          {/* Mode selector: Let's Encrypt vs Import Certificate */}
+          <div className="grid gap-2.5 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={() => setMode('letsencrypt')}
+              className={cn(
+                'flex items-start gap-3 rounded-xl border p-3.5 text-left transition-all',
+                mode === 'letsencrypt' ? 'border-primary bg-primary/[0.06] ring-1 ring-primary/30' : 'border-border bg-surface-2/30 hover:border-border-strong',
+              )}
+            >
+              <span className={cn('mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg', mode === 'letsencrypt' ? 'bg-primary/15 text-primary' : 'bg-surface-2 text-muted-foreground')}>
+                <ShieldCheck className="size-4" />
+              </span>
+              <span>
+                <span className="flex items-center gap-1.5 text-[13px] font-semibold text-foreground">Let&apos;s Encrypt (Auto SSL)</span>
+                <span className="mt-0.5 block text-[11.5px] leading-snug text-muted-foreground">Free trusted certificate issued &amp; auto-renewed by Traefik ({domain.host.startsWith('*.') ? 'Cloudflare DNS-01' : 'HTTP-01'}).</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('import')}
+              className={cn(
+                'flex items-start gap-3 rounded-xl border p-3.5 text-left transition-all',
+                mode === 'import' ? 'border-primary bg-primary/[0.06] ring-1 ring-primary/30' : 'border-border bg-surface-2/30 hover:border-border-strong',
+              )}
+            >
+              <span className={cn('mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg', mode === 'import' ? 'bg-primary/15 text-primary' : 'bg-surface-2 text-muted-foreground')}>
+                <Upload className="size-4" />
+              </span>
+              <span>
+                <span className="flex items-center gap-1.5 text-[13px] font-semibold text-foreground">Import Certificate</span>
+                <span className="mt-0.5 block text-[11.5px] leading-snug text-muted-foreground">Upload or paste your own PEM certificate &amp; private key (Cloudflare Origin CA, Sectigo, DigiCert, etc.).</span>
+              </span>
+            </button>
+          </div>
+
+          {mode === 'letsencrypt' ? (
+            <div className="space-y-3 rounded-xl border border-border bg-surface/50 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-[13px] font-semibold text-foreground">Automatic Let&apos;s Encrypt Certificate</p>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    Status: <span className="font-mono text-foreground">{domain.certificate?.status || 'not requested'}</span>
+                    {' · '}Renewal: <span className="font-mono text-foreground">{domain.certificate?.renewal_status || 'idle'}</span>
+                    {domain.certificate?.last_checked_at ? ` · Checked ${relativeTime(domain.certificate.last_checked_at)}` : ''}
+                  </p>
+                  {domain.certificate?.domains?.length ? (
+                    <p className="mt-1 text-xs text-muted-foreground">Covered hosts: <span className="font-mono text-foreground">{domain.certificate.domains.join(', ')}</span></p>
+                  ) : null}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {domain.has_custom_ssl ? (
+                    <Button size="sm" loading={busy === 'issue'} onClick={() => void handleIssueLetsEncrypt(true)}>
+                      <Lock /> Switch to Let&apos;s Encrypt &amp; Issue
+                    </Button>
+                  ) : (
+                    <Button size="sm" loading={busy === 'issue'} onClick={() => void handleIssueLetsEncrypt(false)}>
+                      <Lock /> {domain.certificate?.status === 'active' ? 'Renew / Sync Let\'s Encrypt' : 'Issue Let\'s Encrypt Cert'}
+                    </Button>
+                  )}
+                </div>
+              </div>
+              {domain.has_custom_ssl ? (
+                <p className="rounded-lg border border-warning/25 bg-warning/[0.06] px-3 py-2 text-xs text-warning">
+                  This domain is currently serving an imported custom certificate. Click <strong>Switch to Let&apos;s Encrypt &amp; Issue</strong> to remove the custom certificate and request a free Let&apos;s Encrypt certificate instead.
+                </p>
+              ) : (
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  Make sure DNS for <span className="font-mono text-foreground">{hosts.join(', ')}</span> points to this server and ports 80/443 are reachable. Traefik renews Let&apos;s Encrypt certificates automatically before expiration.
+                </p>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-3 rounded-xl border border-border bg-surface/50 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-[13px] font-semibold text-foreground">Import Custom SSL Certificate (PEM)</p>
+                  <p className="text-xs text-muted-foreground">
+                    {domain.has_custom_ssl
+                      ? 'An imported certificate & private key are installed and synced to Traefik. Upload/paste below to replace them.'
+                      : 'Upload .crt/.pem and .key files or paste PEM blocks directly. Validated, encrypted at rest, and hot-loaded into Traefik.'}
+                  </p>
+                </div>
+                {domain.has_custom_ssl ? (
+                  <Button size="xs" variant="ghost" className="text-danger hover:text-danger" loading={busy === 'clear-custom'} onClick={() => void handleClearCustom()}>
+                    Remove imported cert
+                  </Button>
+                ) : null}
+              </div>
+
+              <div className="space-y-3 border-t border-border pt-3">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="ssl-import-cert" className="text-xs font-medium text-foreground">Certificate PEM (<code className="font-mono">-----BEGIN CERTIFICATE-----</code>)</label>
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 py-1 text-[11.5px] font-medium text-foreground transition-colors hover:bg-surface-2">
+                      <Upload className="size-3" /> Upload .crt / .pem
+                      <input type="file" accept=".crt,.pem,.cer,.txt" className="hidden" onChange={(e) => { readFileInto(e.target.files?.[0], setCertPem, 'Certificate'); e.target.value = ''; }} />
+                    </label>
+                  </div>
+                  <Textarea id="ssl-import-cert" rows={4} className="font-mono text-[11.5px]" placeholder="-----BEGIN CERTIFICATE-----&#10;...&#10;-----END CERTIFICATE-----" value={certPem} onChange={(e) => setCertPem(e.target.value)} />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="ssl-import-key" className="text-xs font-medium text-foreground">Private Key PEM (<code className="font-mono">-----BEGIN PRIVATE KEY-----</code>)</label>
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 py-1 text-[11.5px] font-medium text-foreground transition-colors hover:bg-surface-2">
+                      <Upload className="size-3" /> Upload .key / .pem
+                      <input type="file" accept=".key,.pem,.txt" className="hidden" onChange={(e) => { readFileInto(e.target.files?.[0], setKeyPem, 'Private key'); e.target.value = ''; }} />
+                    </label>
+                  </div>
+                  <Textarea id="ssl-import-key" rows={4} className="font-mono text-[11.5px]" placeholder="-----BEGIN PRIVATE KEY-----&#10;...&#10;-----END PRIVATE KEY-----" value={keyPem} onChange={(e) => setKeyPem(e.target.value)} />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="ssl-import-ca" className="text-xs font-medium text-foreground">CA Chain / Intermediate Bundle <span className="font-normal text-muted-foreground">(optional)</span></label>
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 py-1 text-[11.5px] font-medium text-foreground transition-colors hover:bg-surface-2">
+                      <Upload className="size-3" /> Upload CA bundle
+                      <input type="file" accept=".crt,.pem,.cer,.ca-bundle,.txt" className="hidden" onChange={(e) => { readFileInto(e.target.files?.[0], setCaBundlePem, 'CA bundle'); e.target.value = ''; }} />
+                    </label>
+                  </div>
+                  <Textarea id="ssl-import-ca" rows={3} className="font-mono text-[11.5px]" placeholder="Optional intermediate CA certificate(s) appended to form fullchain.pem" value={caBundlePem} onChange={(e) => setCaBundlePem(e.target.value)} />
+                </div>
+
+                <div className="flex justify-end">
+                  <Button size="sm" loading={busy === 'save-custom'} disabled={!certPem.trim() || !keyPem.trim()} onClick={() => void handleImportCustom()}>
+                    <Lock /> Validate, import &amp; activate
+                  </Button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Live TLS Verification result */}
+          {liveSsl ? (
+            <div className={cn('space-y-3 rounded-xl border p-4', liveSsl.valid ? 'border-success/30 bg-success/[0.04]' : 'border-warning/30 bg-warning/[0.04]')}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="flex items-center gap-2 text-[13px] font-semibold">
+                  {liveSsl.valid ? <ShieldCheck className="size-4 text-success" /> : <ShieldAlert className="size-4 text-warning" />}
+                  Live TLS Verification ({liveSsl.host || domain.host}:443)
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  <StatusBadge label={liveSsl.reachable ? 'Port 443 open' : 'Port 443 unreachable'} tone={liveSsl.reachable ? 'success' : 'danger'} />
+                  {liveSsl.reachable ? <StatusBadge label={liveSsl.valid ? (liveSsl.trusted ? 'Trusted CA' : 'Valid cert') : liveSsl.self_signed ? 'Self-signed / Default' : 'Invalid'} tone={liveSsl.valid ? 'success' : 'warning'} /> : null}
+                  {liveSsl.http_redirects_to_https !== null ? (
+                    <StatusBadge label={liveSsl.http_redirects_to_https ? 'HTTP → HTTPS redirect' : 'No HTTP→HTTPS redirect'} tone={liveSsl.http_redirects_to_https ? 'info' : 'neutral'} />
+                  ) : null}
+                </div>
+              </div>
+              {liveSsl.error ? <p className="text-xs leading-relaxed text-danger">{liveSsl.error}</p> : null}
+              {liveSsl.reachable ? (
+                <div className="grid gap-2.5 text-xs sm:grid-cols-2">
+                  <div className="rounded-lg border border-border/70 bg-card/60 px-3 py-2">
+                    <span className="text-muted-foreground">Issuer</span>
+                    <p className="mt-0.5 font-medium">{liveSsl.issuer || '—'}</p>
+                  </div>
+                  <div className="rounded-lg border border-border/70 bg-card/60 px-3 py-2">
+                    <span className="text-muted-foreground">Protocol / Hostname match</span>
+                    <p className="mt-0.5 font-mono">{liveSsl.protocol || 'TLS'} · {liveSsl.hostname_matches ? 'Matched' : 'Mismatch'}</p>
+                  </div>
+                  <div className="rounded-lg border border-border/70 bg-card/60 px-3 py-2">
+                    <span className="text-muted-foreground">Valid from</span>
+                    <p className="mt-0.5 font-mono">{liveSsl.valid_from ? formatDate(liveSsl.valid_from, false) : '—'}</p>
+                  </div>
+                  <div className="rounded-lg border border-border/70 bg-card/60 px-3 py-2">
+                    <span className="text-muted-foreground">Expires</span>
+                    <p className="mt-0.5 font-mono">{liveSsl.valid_to ? `${formatDate(liveSsl.valid_to, false)} (${liveSsl.days_remaining ?? '—'}d)` : '—'}</p>
+                  </div>
+                  {liveSsl.sans && liveSsl.sans.length > 0 ? (
+                    <div className="rounded-lg border border-border/70 bg-card/60 px-3 py-2 sm:col-span-2">
+                      <span className="text-muted-foreground">Subject Alternative Names (SANs)</span>
+                      <p className="mt-0.5 break-all font-mono">{liveSsl.sans.join(', ')}</p>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </DialogBody>
+        <DialogFooter>
+          <Button variant="secondary" onClick={() => onOpenChange(false)}>Close</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

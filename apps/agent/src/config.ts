@@ -19,6 +19,7 @@ export type AgentConfig = {
   terminalMaxDurationMs: number;
   traefikNetwork: string;
   traefikContainer: string;
+  traefikDynamicDir: string;
   buildTimeoutMs: number;
   buildCpuLimit: number;
   firewallEnabled: boolean;
@@ -41,12 +42,13 @@ function floatEnv(name: string, fallback: number): number {
 export function loadConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
   const hostRoot = process.env.AGENT_HOST_ROOT || '/';
   const token = process.env.AGENT_TOKEN || '';
+  const stateDir = path.resolve(process.env.AGENT_STATE_DIR || '/var/lib/cloud-panel/agent');
   return {
     host: process.env.AGENT_HOST || '0.0.0.0',
     port: intEnv('AGENT_PORT', 9090),
     token,
     nodeName: process.env.AGENT_NODE_NAME || 'local-node',
-    stateDir: path.resolve(process.env.AGENT_STATE_DIR || '/var/lib/cloud-panel/agent'),
+    stateDir,
     hostRoot,
     dockerSocket: process.env.DOCKER_SOCKET || '/var/run/docker.sock',
     helperImage: process.env.AGENT_HELPER_IMAGE || 'alpine:3.20',
@@ -59,6 +61,7 @@ export function loadConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
     terminalMaxDurationMs: intEnv('AGENT_TERMINAL_MAX_DURATION_MS', 4 * 60 * 60 * 1000),
     traefikNetwork: process.env.TRAEFIK_NETWORK || 'cloud-panel',
     traefikContainer: process.env.AGENT_TRAEFIK_CONTAINER || 'cp-traefik',
+    traefikDynamicDir: path.resolve(process.env.AGENT_TRAEFIK_DYNAMIC_DIR || path.join(stateDir, 'traefik-dynamic')),
     buildTimeoutMs: intEnv('AGENT_BUILD_TIMEOUT_MS', 30 * 60 * 1000),
     // Docker builds are CPU-bound (npm/composer/Go). Allow up to 75% of cores
     // (capped between 1 and 4 by default) so builds stay fast without starving live apps.

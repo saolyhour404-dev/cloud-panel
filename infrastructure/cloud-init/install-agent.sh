@@ -78,7 +78,8 @@ fi
 # Create (or update) the Traefik edge router on this node when it does not exist.
 if ! docker ps -a --format '{{.Names}}' | grep -qx "$TRAEFIK_CONTAINER"; then
   echo "Traefik container [$TRAEFIK_CONTAINER] not found. Starting a basic edge instance..."
-  mkdir -p /opt/cloud-panel/traefik/letsencrypt
+  mkdir -p /opt/cloud-panel/traefik/letsencrypt /opt/cloud-panel/traefik/dynamic/certs
+  chmod 700 /opt/cloud-panel/traefik/dynamic/certs
   [ -f /opt/cloud-panel/traefik/letsencrypt/acme.json ] || install -m 600 /dev/null /opt/cloud-panel/traefik/letsencrypt/acme.json
   cat > /opt/cloud-panel/traefik/docker-compose.yml <<YAML
 services:
@@ -90,6 +91,8 @@ services:
       - --providers.docker=true
       - --providers.docker.exposedbydefault=false
       - --providers.docker.network=cloud-panel
+      - --providers.file.directory=/etc/traefik/dynamic
+      - --providers.file.watch=true
       - --entrypoints.web.address=:80
       - --entrypoints.websecure.address=:443
       - --certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:-}
@@ -106,6 +109,7 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - ./letsencrypt:/letsencrypt
+      - ./dynamic:/etc/traefik/dynamic:ro
     networks:
       - cloud-panel
 networks:
@@ -137,10 +141,12 @@ ExecStart=/usr/bin/docker run --rm --name cloud-panel-agent \\
   -e AGENT_STATE_DIR=$STATE_DIR \\
   -e AGENT_HELPER_IMAGE=$TAG \\
   -e AGENT_TRAEFIK_CONTAINER=$TRAEFIK_CONTAINER \\
+  -e AGENT_TRAEFIK_DYNAMIC_DIR=/etc/traefik/dynamic \\
   -e AGENT_HOST_ROOT=/host \\
   -v /var/run/docker.sock:/var/run/docker.sock \\
   -v /:/host:ro,rslave \\
   -v $STATE_DIR:$STATE_DIR \\
+  -v /opt/cloud-panel/traefik/dynamic:/etc/traefik/dynamic \\
   $TAG
 ExecStop=/usr/bin/docker stop -t 10 cloud-panel-agent
 

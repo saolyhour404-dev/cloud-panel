@@ -548,6 +548,35 @@ export function createApp(deps: AppDependencies) {
     }),
   );
 
+  app.put(
+    '/v1/traefik/dynamic/:key',
+    asyncRoute(async (req, res) => {
+      const key = param(req, 'key');
+      const schema = z.object({
+        yaml: z.string().max(262144).nullable().optional(),
+        cert_pem: z.string().max(131072).nullable().optional(),
+        key_pem: z.string().max(65536).nullable().optional(),
+      });
+      const body = schema.parse(req.body ?? {});
+      const data = await dockerService.syncTraefikDynamicConfig({
+        key,
+        yaml: body.yaml ?? null,
+        certPem: body.cert_pem ?? null,
+        keyPem: body.key_pem ?? null,
+      });
+      res.json({ data });
+    }),
+  );
+
+  app.delete(
+    '/v1/traefik/dynamic/:key',
+    asyncRoute(async (req, res) => {
+      const key = param(req, 'key');
+      const data = await dockerService.removeTraefikDynamicConfig(key);
+      res.json({ data });
+    }),
+  );
+
   app.post(
     '/v1/images/pull',
     asyncRoute(async (req, res) => {

@@ -153,6 +153,7 @@ export type BuildConfig = {
   service_name?: string | null;
   build_args?: Record<string, string>;
   base_image?: string | null;
+  custom_nginx_config?: string | null;
   env?: Record<string, string>;
   [key: string]: unknown;
 };
@@ -294,10 +295,20 @@ export type Container = {
 
 export type DomainType = 'custom' | 'subdomain' | 'alias' | 'wildcard';
 
+export type DomainProxyRoute = {
+  path: string;
+  target: string;
+  read_timeout?: number | null;
+  strip_prefix?: boolean;
+  pass_host_header?: boolean;
+  websocket?: boolean;
+};
+
 export type Domain = {
   id: string;
   project_id: string;
   host: string;
+  aliases?: string[] | null;
   type: DomainType;
   target_port: number;
   protocol: 'http' | 'https' | 'ws' | 'wss';
@@ -305,6 +316,7 @@ export type Domain = {
   redirect_https: boolean;
   ssl_enabled: boolean;
   path_prefix: string | null;
+  proxy_routes?: DomainProxyRoute[] | null;
   custom_headers: Record<string, string>;
   websocket: boolean;
   basic_auth_enabled?: boolean;

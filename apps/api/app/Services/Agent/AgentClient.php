@@ -290,6 +290,20 @@ class AgentClient
         return $this->request('GET', '/v1/traefik/certificates', timeout: $timeout);
     }
 
+    public function syncTraefikDynamic(string $key, ?string $yaml, ?string $certPem = null, ?string $keyPem = null, int $timeout = 30): array
+    {
+        return $this->request('PUT', '/v1/traefik/dynamic/'.rawurlencode($key), json: [
+            'yaml' => $yaml,
+            'cert_pem' => $certPem,
+            'key_pem' => $keyPem,
+        ], timeout: $timeout);
+    }
+
+    public function removeTraefikDynamic(string $key, int $timeout = 30): array
+    {
+        return $this->request('DELETE', '/v1/traefik/dynamic/'.rawurlencode($key), timeout: $timeout);
+    }
+
     public function dockerDiskUsage(int $timeout = 30): array
     {
         return $this->request('GET', '/v1/system/disk', timeout: $timeout);

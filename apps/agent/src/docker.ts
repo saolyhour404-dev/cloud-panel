@@ -917,6 +917,68 @@ export class DockerService {
   }
 
   /**
+   * Write or remove a Traefik dynamic YAML config and optional custom TLS
+   * certificate/key pair inside the shared Traefik file-provider directory.
+   * Traefik watches this directory and hot-reloads without downtime.
+   */
+  async syncTraefikDynamicConfig(spec: {
+    key: string;
+    yaml?: string | null;
+    certPem?: string | null;
+    keyPem?: string | null;
+  }): Promise<{ key: string; configPath: string | null; certPath: string | null; keyPath: string | null; removed: boolean }> {
+    const key = spec.key.trim();
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,80}$/.test(key) || key.includes('..') || key === 'panel-tls') {
+      throw new ValidationError('Invalid Traefik dynamic config key');
+    }
+
+    const dynamicDir = path.resolve(this.config.traefikDynamicDir);
+    const certsDir = path.join(dynamicDir, 'certs');
+    await fs.mkdir(dynamicDir, { recursive: true });
+    await fs.mkdir(certsDir, { recursive: true, mode: 0o700 });
+
+    const yamlPath = path.join(dynamicDir, `${key}.yml`);
+    const certPath = path.join(certsDir, `${key}.crt`);
+    const keyPath = path.join(certsDir, `${key}.key`);
+
+    const writeAtomic = async (target: string, contents: string, mode: number) => {
+      const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
+      await fs.writeFile(tmp, contents, { encoding: 'utf8', mode });
+      await fs.chmod(tmp, mode).catch(() => undefined);
+      await fs.rename(tmp, target);
+    };
+
+    const hasCert = Boolean(spec.certPem && spec.certPem.trim() && spec.keyPem && spec.keyPem.trim());
+    if (hasCert) {
+      await writeAtomic(certPath, `${spec.certPem!.trim()}\n`, 0o644);
+      await writeAtomic(keyPath, `${spec.keyPem!.trim()}\n`, 0o600);
+    } else {
+      await fs.rm(certPath, { force: true });
+      await fs.rm(keyPath, { force: true });
+    }
+
+    const hasYaml = Boolean(spec.yaml && spec.yaml.trim());
+    if (hasYaml) {
+      await writeAtomic(yamlPath, `${spec.yaml!.trim()}\n`, 0o644);
+    } else {
+      await fs.rm(yamlPath, { force: true });
+    }
+
+    return {
+      key,
+      configPath: hasYaml ? yamlPath : null,
+      certPath: hasCert ? certPath : null,
+      keyPath: hasCert ? keyPath : null,
+      removed: !hasYaml && !hasCert,
+    };
+  }
+
+  async removeTraefikDynamicConfig(key: string): Promise<{ key: string; removed: boolean }> {
+    const result = await this.syncTraefikDynamicConfig({ key, yaml: null, certPem: null, keyPem: null });
+    return { key: result.key, removed: result.removed };
+  }
+
+  /**
    * Build a minimal allowlisted environment for child `docker compose` invocations
    * so agent secrets (such as AGENT_TOKEN) are never exposed to Compose variable
    * interpolation and user project variables cannot hijack PATH/DOCKER_HOST/LD_PRELOAD.

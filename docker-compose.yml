@@ -113,10 +113,14 @@ services:
           -keyout /panel-cert/panel.key -out /panel-cert/panel.crt >/dev/null 2>&1
         chmod 600 /panel-cert/panel.key
         chmod 644 /panel-cert/panel.crt
+        mkdir -p /traefik-dynamic/certs && chmod 700 /traefik-dynamic/certs
+        cp /panel-tls-src.yml /traefik-dynamic/panel-tls.yml && chmod 644 /traefik-dynamic/panel-tls.yml
         echo "Direct panel certificate generated for IP $$IP"
     volumes:
       - traefik_letsencrypt:/letsencrypt
       - traefik_panel_cert:/panel-cert
+      - traefik_dynamic:/traefik-dynamic
+      - ./infrastructure/traefik/panel/panel-tls.yml:/panel-tls-src.yml:ro
 
   traefik:
     image: traefik:v3.8
@@ -133,7 +137,7 @@ services:
       - --providers.docker.exposedbydefault=false
       - --providers.docker.network=cloud-panel
       - --providers.docker.watch=true
-      - --providers.file.directory=/etc/traefik/panel
+      - --providers.file.directory=/etc/traefik/dynamic
       - --providers.file.watch=true
       - --entrypoints.web.address=:80
       - --entrypoints.websecure.address=:443
@@ -163,7 +167,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - traefik_letsencrypt:/letsencrypt
       - traefik_panel_cert:/panel-cert:ro
-      - ./infrastructure/traefik/panel:/etc/traefik/panel:ro
+      - traefik_dynamic:/etc/traefik/dynamic:ro
     networks:
       - cloud-panel
 
@@ -219,6 +223,7 @@ services:
       AGENT_HOST_ROOT: /host
       AGENT_HELPER_IMAGE: cloud-panel-agent:latest
       AGENT_TRAEFIK_CONTAINER: cp-traefik
+      AGENT_TRAEFIK_DYNAMIC_DIR: /etc/traefik/dynamic
       PANEL_NETWORK: cloud-panel
       AGENT_PUBLIC_HOST: ${PANEL_PUBLIC_IP:-127.0.0.1}
       AGENT_MAX_UPLOAD_MB: "512"
@@ -229,6 +234,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - /:/host:ro,rslave
       - agent_state:/var/lib/cloud-panel/agent
+      - traefik_dynamic:/etc/traefik/dynamic
     # Deliberately no "ports": the API reaches the agent over the private cloud-panel network.
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9090/livez >/dev/null 2>&1 || exit 1"]
@@ -374,4 +380,5 @@ volumes:
   api_storage:
   traefik_letsencrypt:
   traefik_panel_cert:
+  traefik_dynamic:
   agent_state:

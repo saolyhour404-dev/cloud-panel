@@ -396,9 +396,10 @@ export const domainsApi = {
   remove: (id: string) => apiFetch(`/api/domains/${id}`, { method: 'DELETE' }),
   verify: (id: string) => apiFetch<{ data: Domain; message: string }>(`/api/domains/${id}/verify`, { method: 'POST' }),
   checkSsl: (id: string) => apiFetch<{ data: { certificate: SslCertificate | null; domain?: Domain }; message: string }>(`/api/domains/${id}/ssl`, { method: 'POST' }),
-  issueSsl: (id: string) => apiFetch<{ data: { certificate: SslCertificate | null; live_ssl: LiveSslCheck | null; domain?: Domain }; message: string }>(`/api/domains/${id}/ssl/issue`, { method: 'POST' }),
+  issueSsl: (id: string, payload: { use_letsencrypt?: boolean } = {}) =>
+    apiFetch<{ data: { certificate: SslCertificate | null; live_ssl: LiveSslCheck | null; domain?: Domain }; message: string }>(`/api/domains/${id}/ssl/issue`, { method: 'POST', body: payload }),
   verifySsl: (id: string) => apiFetch<{ data: { certificate: SslCertificate | null; live_ssl: LiveSslCheck | null; domain?: Domain }; message: string }>(`/api/domains/${id}/ssl/verify`, { method: 'POST' }),
-  saveCustomSsl: (id: string, payload: { certificate?: string; private_key?: string; clear?: boolean }) =>
+  saveCustomSsl: (id: string, payload: { certificate?: string; private_key?: string; ca_bundle?: string; clear?: boolean }) =>
     apiFetch<{ data: Domain; message: string }>(`/api/domains/${id}/custom-ssl`, { method: 'POST', body: payload }),
   createWwwRedirect: (id: string) => apiFetch<{ data: Domain; message: string }>(`/api/domains/${id}/www-redirect`, { method: 'POST' }),
   toggle: (id: string, enabled: boolean) => apiFetch<{ data: Domain; message: string }>(`/api/domains/${id}/toggle`, { method: 'POST', body: { enabled } }),

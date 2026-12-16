@@ -350,7 +350,8 @@ ok "Docker network 'cloud-panel' ready"
 
 if ! docker ps -a --format '{{.Names}}' | grep -qx "$ARG_TRAEFIK_CONTAINER"; then
   log "Starting Traefik edge router (${ARG_TRAEFIK_CONTAINER}) on :80/:443..."
-  mkdir -p "${ARG_BASE_DIR}/traefik/letsencrypt"
+  mkdir -p "${ARG_BASE_DIR}/traefik/letsencrypt" "${ARG_BASE_DIR}/traefik/dynamic/certs"
+  chmod 700 "${ARG_BASE_DIR}/traefik/dynamic/certs"
   [ -f "${ARG_BASE_DIR}/traefik/letsencrypt/acme.json" ] || install -m 600 /dev/null "${ARG_BASE_DIR}/traefik/letsencrypt/acme.json"
   cat > "${ARG_BASE_DIR}/traefik/docker-compose.yml" <<YAML
 services:
@@ -362,6 +363,8 @@ services:
       - --providers.docker=true
       - --providers.docker.exposedbydefault=false
       - --providers.docker.network=cloud-panel
+      - --providers.file.directory=/etc/traefik/dynamic
+      - --providers.file.watch=true
       - --entrypoints.web.address=:80
       - --entrypoints.websecure.address=:443
       - --certificatesresolvers.letsencrypt.acme.email=${ARG_ACME_EMAIL:-}
@@ -378,6 +381,7 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - ./letsencrypt:/letsencrypt
+      - ./dynamic:/etc/traefik/dynamic:ro
     networks:
       - cloud-panel
 networks:
@@ -458,10 +462,12 @@ ExecStart=/usr/bin/docker run --rm --name cloud-panel-agent \\
   -e AGENT_STATE_DIR=${ARG_STATE_DIR} \\
   -e AGENT_HELPER_IMAGE=${ARG_IMAGE_TAG} \\
   -e AGENT_TRAEFIK_CONTAINER=${ARG_TRAEFIK_CONTAINER} \\
+  -e AGENT_TRAEFIK_DYNAMIC_DIR=/etc/traefik/dynamic \\
   -e AGENT_HOST_ROOT=/host \\
   -v /var/run/docker.sock:/var/run/docker.sock \\
   -v /:/host:ro,rslave \\
   -v ${ARG_STATE_DIR}:${ARG_STATE_DIR} \\
+  -v ${ARG_BASE_DIR}/traefik/dynamic:/etc/traefik/dynamic \\
   ${ARG_IMAGE_TAG}
 ExecStop=/usr/bin/docker stop -t 10 cloud-panel-agent
 

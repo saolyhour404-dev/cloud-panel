@@ -17,7 +17,7 @@ import {
 import type { Addon, Deployment, EnvironmentVariable, Project } from '@cloud-panel/types';
 import { addonsApi, ApiError, domainsApi, nodesApi, projectsApi, templatesApi } from '@/lib/api';
 import { AddonPicker, addonLabel, addonsSupportedFor } from '@/components/addon-picker';
-import { ConnectDomainDialog, EditDomainDialog, type DomainWithExtra } from '@/components/domain-dialogs';
+import { ConnectDomainDialog, EditDomainDialog, SslCertificateDialog, type DomainWithExtra } from '@/components/domain-dialogs';
 import { PageHeader, EmptyState, ErrorState, RuntimeMark, StatCard, KeyValue, CopyButton, ConfirmDialog, NameConfirmDialog, CodeBlock } from '@/components/shared';
 import { FileManager } from '@/components/file-manager';
 import { AutoScrollLogBox } from '@/components/log-viewer';
@@ -70,6 +70,7 @@ export default function ProjectDetailPage() {
   const [connectDomainOpen, setConnectDomainOpen] = React.useState(false);
   const [connectDomainProtocol, setConnectDomainProtocol] = React.useState<'https' | 'http'>('https');
   const [editDomain, setEditDomain] = React.useState<DomainWithExtra | null>(null);
+  const [sslDomain, setSslDomain] = React.useState<DomainWithExtra | null>(null);
   const [terminalMode, setTerminalMode] = React.useState<'shell' | 'console'>('shell');
 
   const projectQuery = useQuery({
@@ -532,10 +533,13 @@ export default function ProjectDetailPage() {
                           <span className="truncate">{scheme}://{domain.host}</span>
                           <ExternalLink className="size-3 shrink-0 opacity-60" />
                         </a>
-                        <p className="mt-0.5 text-[11px] text-muted-foreground">→ port {domain.target_port} · {domain.dns_mode === 'cloudflare' ? 'Cloudflare DNS' : 'Manual DNS'}</p>
+                        <p className="mt-0.5 text-[11px] text-muted-foreground">→ port {domain.target_port} · {domain.dns_mode === 'cloudflare' ? 'Cloudflare DNS' : 'Manual DNS'}{domain.proxy_routes && domain.proxy_routes.length > 0 ? ` · ${domain.proxy_routes.length} proxy` : ''}</p>
                       </div>
                       <div className="flex shrink-0 items-center gap-1">
                         <StatusBadge label={domain.ssl_enabled ? domain.certificate?.status === 'active' ? 'SSL active' : domain.certificate?.status === 'internal' ? 'Internal' : domain.verified_at ? 'SSL pending' : 'Pending' : 'HTTP'} tone={domain.certificate?.status === 'active' ? 'success' : domain.certificate?.status === 'internal' ? 'info' : domain.status === 'active' ? 'warning' : 'neutral'} />
+                        {!isInternalHost(domain.host) ? (
+                          <Button variant="ghost" size="icon-sm" aria-label={`SSL certificate for ${domain.host}`} title="SSL certificate (Let's Encrypt / Import)" onClick={() => setSslDomain(domain as DomainWithExtra)}><Lock /></Button>
+                        ) : null}
                         <Button variant="ghost" size="icon-sm" aria-label={`Edit vhost for ${domain.host}`} title="Edit vhost & HTTPS" onClick={() => setEditDomain(domain as DomainWithExtra)}><Settings2 /></Button>
                       </div>
                     </div>
@@ -968,6 +972,15 @@ export default function ProjectDetailPage() {
           toast.success('VHost updated', { description: message || 'Routing changes are being applied to the live container.' });
         }}
       />
+      <SslCertificateDialog
+        domain={sslDomain}
+        open={Boolean(sslDomain)}
+        onOpenChange={(open) => { if (!open) setSslDomain(null); }}
+        onChanged={(updated) => {
+          if (updated) setSslDomain(updated);
+          refreshProject();
+        }}
+      />
     </div>
   );
 }
@@ -1198,6 +1211,7 @@ function ProjectSettings({ project, nodes, addonCatalog, addonsLoading, onSaved,
       no_cache: Boolean(cfg.no_cache), spa_fallback: Boolean(cfg.spa_fallback), migrations: Boolean(cfg.migrations), queue_worker: Boolean(cfg.queue_worker), scheduler: Boolean(cfg.scheduler),
       build_assets: cfg.build_assets !== false, storage_link: Boolean(cfg.storage_link), optimize_cache: Boolean(cfg.optimize_cache), auto_app_key: cfg.auto_app_key !== false,
       pre_deploy_command: String(cfg.pre_deploy_command || ''), post_deploy_command: String(cfg.post_deploy_command || ''),
+      custom_nginx_config: String(cfg.custom_nginx_config || ''),
       addons: [...(project.addons ?? [])] as string[],
     };
   }, [project]);
@@ -1218,6 +1232,7 @@ function ProjectSettings({ project, nodes, addonCatalog, addonsLoading, onSaved,
         no_cache: form.no_cache, spa_fallback: form.spa_fallback, migrations: form.migrations, queue_worker: form.queue_worker, scheduler: form.scheduler,
         build_assets: form.build_assets, storage_link: form.storage_link, optimize_cache: form.optimize_cache, auto_app_key: form.auto_app_key,
         pre_deploy_command: form.pre_deploy_command.trim() || null, post_deploy_command: form.post_deploy_command.trim() || null,
+        custom_nginx_config: form.custom_nginx_config.trim() || null,
       };
       if (form.registry_password) buildConfig.registry_password = form.registry_password;
       const payload: Record<string, unknown> = {
@@ -1375,6 +1390,65 @@ function ProjectSettings({ project, nodes, addonCatalog, addonsLoading, onSaved,
                 <label key={key} className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-border bg-surface/50 px-3.5 py-2.5 text-[13px]"><Checkbox checked={form[key]} onCheckedChange={(v) => set(key, Boolean(v))} /><span>{key === 'no_cache' ? 'Build without cache' : 'SPA fallback routing'}</span></label>
               ))}
             </div>
+            {['auto', 'static', 'react', 'vue', 'php', 'laravel'].includes(project.runtime) && !['image', 'dockerfile', 'docker_compose'].includes(project.deployment_method) ? (
+              <div className="space-y-2.5 rounded-xl border border-border bg-surface/50 p-4 sm:col-span-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="flex items-center gap-1.5 text-[13px] font-semibold"><FileCode2 className="size-3.5 text-primary" /> Custom Nginx VHost / Locations</p>
+                    <p className="text-xs text-muted-foreground">Paste extra <code className="font-mono">location {'{ ... }'}</code> blocks or a full <code className="font-mono">server {'{ ... }'}</code> block (CloudPanel templates supported — Traefik handles ports 80/443 &amp; SSL in front). Applied on next deploy.</p>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="xs"
+                      onClick={() => set('custom_nginx_config', [
+                        'server {',
+                        '  listen {{PORT}};',
+                        '  listen [::]:{{PORT}};',
+                        '  server_name _;',
+                        '  {{root}}',
+                        '  index index.html;',
+                        '',
+                        '  location ^~ /api/ {',
+                        '    proxy_pass http://127.0.0.1:8000;',
+                        '    proxy_http_version 1.1;',
+                        '    proxy_set_header Host $host;',
+                        '    proxy_set_header X-Real-IP $remote_addr;',
+                        '    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
+                        '    proxy_set_header X-Forwarded-Proto $scheme;',
+                        '    proxy_read_timeout 120s;',
+                        '  }',
+                        '',
+                        '  location / {',
+                        '    try_files $uri $uri/ /index.html;',
+                        '  }',
+                        '',
+                        '  location ~* ^.+\\.(css|js|jpg|jpeg|gif|png|ico|gz|svg|svgz|ttf|otf|woff|woff2|eot|mp4|ogg|ogv|webm|webp|zip|swf|map|mjs)$ {',
+                        '    add_header Access-Control-Allow-Origin "*";',
+                        '    expires max;',
+                        '    access_log off;',
+                        '  }',
+                        '}',
+                      ].join('\n'))}
+                    >
+                      Load SPA + /api/ proxy template
+                    </Button>
+                    {form.custom_nginx_config ? (
+                      <Button type="button" variant="ghost" size="xs" onClick={() => set('custom_nginx_config', '')}>Clear</Button>
+                    ) : null}
+                  </div>
+                </div>
+                <Textarea
+                  id="set-custom-nginx"
+                  rows={10}
+                  className="font-mono text-[11.5px]"
+                  placeholder={'location ^~ /api/ {\n  proxy_pass http://167.254.241.39:50295;\n  proxy_http_version 1.1;\n  proxy_set_header Host $host;\n  proxy_read_timeout 120s;\n}'}
+                  value={form.custom_nginx_config}
+                  onChange={(e) => set('custom_nginx_config', e.target.value)}
+                />
+              </div>
+            ) : null}
           </CardContent>
         </Card>
 

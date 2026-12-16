@@ -94,6 +94,7 @@ class DomainController extends Controller
         $domain = Domain::create([
             'project_id' => $project->id,
             'host' => $host,
+            'aliases' => $data['aliases'] ?? [],
             'type' => $data['type'] ?? (str_starts_with($host, '*.') ? 'wildcard' : 'custom'),
             'target_port' => $data['target_port'] ?? $project->port,
             'protocol' => $data['protocol'] ?? 'http',
@@ -101,6 +102,7 @@ class DomainController extends Controller
             'redirect_https' => $redirectHttps,
             'ssl_enabled' => $sslEnabled,
             'path_prefix' => $data['path_prefix'] ?? null,
+            'proxy_routes' => $data['proxy_routes'] ?? [],
             'custom_headers' => $data['custom_headers'] ?? [],
             'websocket' => $data['websocket'] ?? true,
             'health_path' => array_key_exists('health_path', $data) ? ($data['health_path'] ?: null) : $project->health_path,
@@ -166,6 +168,10 @@ class DomainController extends Controller
     {
         $data = $this->validateDomain($request, false);
         unset($data['host'], $data['project_id']);
+        if (array_key_exists('aliases', $data) && is_array($data['aliases'])) {
+            $primary = strtolower(rtrim(trim((string) $domain->host), '.'));
+            $data['aliases'] = array_values(array_filter($data['aliases'], fn ($a) => $a !== $primary));
+        }
         $previous = $domain->only(['dns_mode', 'cloudflare_account_id', 'cloudflare_zone_id', 'dns_target', 'proxied', 'ssl_enabled']);
         $sslBefore = (bool) $domain->ssl_enabled;
 
@@ -230,12 +236,16 @@ class DomainController extends Controller
                 $message = 'Domain updated. Verify the domain again with the new TXT record.';
             }
         } elseif ($domain->status === 'active') {
+            $syncResult = $this->domains->syncDynamicConfig($domain->fresh(['project.node']));
             $this->deployments->queueRoutingSync($domain->project);
             $message = 'Domain updated. VHost routing changes are being applied without downtime.';
             if ((bool) $domain->ssl_enabled !== $sslBefore) {
                 $message = $domain->ssl_enabled
                     ? 'HTTPS enabled. Routing is being updated and a certificate is being requested.'
                     : 'HTTPS disabled. Routing is being updated to serve this domain over HTTP.';
+            }
+            if (! empty($syncResult['warning']) && ($domain->has_custom_ssl || ! empty($domain->proxy_routes))) {
+                $message .= ' Note: '.$syncResult['warning'];
             }
         }
         ActivityLogger::log('domain.updated', "Domain {$domain->host} updated", $domain, ['dns_changed' => $dnsChanged]);
@@ -248,6 +258,7 @@ class DomainController extends Controller
     {
         $project = $domain->project;
         $host = $domain->host;
+        $this->domains->removeDynamicConfig($domain);
         $this->domains->removeCloudflareRecords($domain);
         $domain->delete();
         if ($project) {
@@ -294,21 +305,24 @@ class DomainController extends Controller
         return response()->json(['data' => ['certificate' => $cert, 'domain' => $domain], 'message' => $message]);
     }
 
-    public function issueSsl(Domain $domain): JsonResponse
+    public function issueSsl(Request $request, Domain $domain): JsonResponse
     {
-        $result = $this->domains->issueCertificate($domain);
+        $useLetsEncrypt = $request->boolean('use_letsencrypt', false);
+        $result = $this->domains->issueCertificate($domain, $useLetsEncrypt);
         $cert = $result['certificate'];
         $live = $result['live_ssl'];
 
         $message = match (true) {
             $cert?->status === 'active' || ($live['valid'] ?? false) => 'SSL certificate is issued and active.',
             $cert?->status === 'internal' => 'Internal domains are served over HTTP without a public certificate.',
+            $useLetsEncrypt => 'Switched to automatic Let\'s Encrypt SSL. Traefik is completing the ACME challenge — verify again in a few moments.',
             default => 'SSL certificate issuance requested. Traefik is completing the ACME challenge — verify again in a few moments.',
         };
 
         ActivityLogger::log('domain.ssl_issued', "SSL certificate requested for {$domain->host}", $domain, [
             'status' => $cert?->status,
             'live_valid' => (bool) ($live['valid'] ?? false),
+            'use_letsencrypt' => $useLetsEncrypt,
         ]);
 
         return response()->json([
@@ -370,9 +384,11 @@ class DomainController extends Controller
     {
         if ($request->boolean('clear')) {
             $domain->update(['custom_ssl_cert' => null, 'custom_ssl_key' => null]);
-            $this->domains->refreshCertificate($domain->fresh());
-            if ($domain->project && $domain->status === 'active') {
-                $this->deployments->queueRoutingSync($domain->project);
+            $fresh = $domain->fresh(['project.node']);
+            $this->domains->syncDynamicConfig($fresh);
+            $this->domains->refreshCertificate($fresh);
+            if ($fresh->project && $fresh->status === 'active') {
+                $this->deployments->queueRoutingSync($fresh->project);
             }
             ActivityLogger::log('domain.custom_ssl_cleared', "Custom SSL certificate removed for {$domain->host}", $domain);
 
@@ -385,16 +401,25 @@ class DomainController extends Controller
         $data = $request->validate([
             'certificate' => ['required', 'string', 'max:65536'],
             'private_key' => ['required', 'string', 'max:65536'],
+            'ca_bundle' => ['sometimes', 'nullable', 'string', 'max:65536'],
         ]);
 
         $certPem = trim($data['certificate']);
         $keyPem = trim($data['private_key']);
+        $caBundle = trim((string) ($data['ca_bundle'] ?? ''));
+
         $parsed = @openssl_x509_parse($certPem);
         if (! is_array($parsed)) {
-            throw ValidationException::withMessages(['certificate' => ['Invalid PEM X.509 certificate. Paste the full -----BEGIN CERTIFICATE----- block.']]);
+            throw ValidationException::withMessages(['certificate' => ['Invalid PEM X.509 certificate. Paste or upload the full -----BEGIN CERTIFICATE----- block.']]);
         }
         if (! @openssl_x509_check_private_key($certPem, $keyPem)) {
             throw ValidationException::withMessages(['private_key' => ['The private key does not match the provided certificate or is invalid PEM.']]);
+        }
+        if ($caBundle !== '') {
+            if (@openssl_x509_parse($caBundle) === false) {
+                throw ValidationException::withMessages(['ca_bundle' => ['Invalid CA bundle PEM. Paste or upload valid -----BEGIN CERTIFICATE----- block(s).']]);
+            }
+            $certPem = $certPem."\n".$caBundle;
         }
 
         $validFrom = isset($parsed['validFrom_time_t']) ? \Illuminate\Support\Carbon::createFromTimestamp((int) $parsed['validFrom_time_t']) : now();
@@ -451,14 +476,25 @@ class DomainController extends Controller
             ],
         );
 
+        $fresh = $domain->fresh(['project.node']);
+        $syncResult = $this->domains->syncDynamicConfig($fresh);
+        if ($fresh->project && $fresh->status === 'active') {
+            $this->deployments->queueRoutingSync($fresh->project);
+        }
+
         ActivityLogger::log('domain.custom_ssl_saved', "Custom SSL certificate installed for {$domain->host}", $domain, [
             'issuer' => $issuerCn,
             'expires_at' => $validTo?->toIso8601String(),
+            'traefik_synced' => $syncResult['synced'],
         ]);
+
+        $message = $syncResult['synced']
+            ? "Custom SSL certificate installed and synced to Traefik (Issuer: {$issuerCn})."
+            : "Custom SSL certificate validated and saved (Issuer: {$issuerCn}). ".($syncResult['warning'] ?? '');
 
         return response()->json([
             'data' => $this->detail($domain->fresh()),
-            'message' => "Custom SSL certificate validated and saved (Issuer: {$issuerCn}).",
+            'message' => trim($message),
         ]);
     }
 
@@ -590,6 +626,8 @@ class DomainController extends Controller
         $rules = [
             'project_id' => [$creating ? 'required' : 'sometimes', 'uuid', 'exists:projects,id'],
             'host' => [$creating ? 'required' : 'sometimes', 'string', 'max:253'],
+            'aliases' => ['sometimes', 'nullable', 'array', 'max:20'],
+            'aliases.*' => ['string', 'max:253'],
             'type' => ['sometimes', Rule::in(['custom', 'subdomain', 'alias', 'wildcard'])],
             'target_port' => ['sometimes', 'integer', 'min:1', 'max:65535'],
             'protocol' => ['sometimes', Rule::in(['http', 'https', 'ws', 'wss'])],
@@ -597,6 +635,13 @@ class DomainController extends Controller
             'redirect_https' => ['sometimes', 'boolean'],
             'ssl_enabled' => ['sometimes', 'boolean'],
             'path_prefix' => ['sometimes', 'nullable', 'string', 'max:200', 'regex:/^\/[a-zA-Z0-9._~\/-]*$/'],
+            'proxy_routes' => ['sometimes', 'nullable', 'array', 'max:50'],
+            'proxy_routes.*.path' => ['required', 'string', 'max:200', 'regex:/^\/[a-zA-Z0-9._~\/-]*$/'],
+            'proxy_routes.*.target' => ['required', 'string', 'max:500', 'url:http,https'],
+            'proxy_routes.*.read_timeout' => ['sometimes', 'nullable', 'integer', 'min:1', 'max:3600'],
+            'proxy_routes.*.strip_prefix' => ['sometimes', 'boolean'],
+            'proxy_routes.*.pass_host_header' => ['sometimes', 'boolean'],
+            'proxy_routes.*.websocket' => ['sometimes', 'boolean'],
             'custom_headers' => ['sometimes', 'array', 'max:30'],
             'websocket' => ['sometimes', 'boolean'],
             'basic_auth_enabled' => ['sometimes', 'boolean'],
@@ -622,6 +667,53 @@ class DomainController extends Controller
                 throw ValidationException::withMessages(['host' => ['Enter a valid hostname such as app.example.com or *.example.com (no scheme, port or path).']]);
             }
             $data['host'] = $host;
+        }
+        if (array_key_exists('aliases', $data)) {
+            $cleanAliases = [];
+            $primaryHost = $data['host'] ?? null;
+            foreach (is_array($data['aliases']) ? $data['aliases'] : [] as $rawAlias) {
+                $alias = strtolower(rtrim(trim((string) $rawAlias), '.'));
+                if ($alias === '' || $alias === $primaryHost) {
+                    continue;
+                }
+                if (! preg_match('/^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$/', $alias)) {
+                    throw ValidationException::withMessages(['aliases' => ["Invalid alias hostname \"{$alias}\". Enter hostnames like www.example.com without scheme or path."]]);
+                }
+                if (! in_array($alias, $cleanAliases, true)) {
+                    $cleanAliases[] = $alias;
+                }
+            }
+            $data['aliases'] = $cleanAliases;
+        }
+        if (array_key_exists('proxy_routes', $data)) {
+            $cleanRoutes = [];
+            $seenPaths = [];
+            foreach (is_array($data['proxy_routes']) ? $data['proxy_routes'] : [] as $index => $route) {
+                if (! is_array($route)) {
+                    continue;
+                }
+                $path = trim((string) ($route['path'] ?? ''));
+                $target = trim((string) ($route['target'] ?? ''));
+                if ($path === '' || $target === '') {
+                    continue;
+                }
+                if (preg_match('/[\r\n\x00]/', $path) || preg_match('/[\r\n\x00]/', $target)) {
+                    throw ValidationException::withMessages(["proxy_routes.{$index}.target" => ['Proxy routes must not contain newlines or control characters.']]);
+                }
+                if (in_array($path, $seenPaths, true)) {
+                    throw ValidationException::withMessages(["proxy_routes.{$index}.path" => ["Duplicate proxy path \"{$path}\"."]]);
+                }
+                $seenPaths[] = $path;
+                $cleanRoutes[] = [
+                    'path' => $path,
+                    'target' => rtrim($target, '/'),
+                    'read_timeout' => max(1, min(3600, (int) ($route['read_timeout'] ?? 120))),
+                    'strip_prefix' => (bool) ($route['strip_prefix'] ?? false),
+                    'pass_host_header' => array_key_exists('pass_host_header', $route) ? (bool) $route['pass_host_header'] : true,
+                    'websocket' => array_key_exists('websocket', $route) ? (bool) $route['websocket'] : true,
+                ];
+            }
+            $data['proxy_routes'] = $cleanRoutes;
         }
         if (! empty($data['custom_headers'])) {
             $headers = [];

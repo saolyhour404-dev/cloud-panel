@@ -446,4 +446,194 @@ class DomainRoutingTest extends TestCase
         $this->assertFalse($result['valid']);
         $this->assertStringContainsString('Refusing to probe', (string) $result['error']);
     }
+
+    public function test_domain_aliases_and_proxy_routes_generate_traefik_labels_and_dynamic_yaml(): void
+    {
+        Sanctum::actingAs(User::factory()->create(['is_admin' => true]));
+        $node = Node::create([
+            'name' => 'web-node', 'agent_url' => 'http://127.0.0.1:9090', 'agent_token' => str_repeat('d', 48),
+            'status' => 'online', 'roles' => ['web'], 'labels' => [], 'last_heartbeat_at' => now(),
+        ]);
+        Http::fake([
+            '*/v1/traefik/dynamic/*' => Http::response(['data' => ['key' => 'cp-domain-test', 'removed' => false]]),
+        ]);
+
+        $project = $this->project();
+        $project->update(['node_id' => $node->id]);
+        $domain = Domain::create([
+            'project_id' => $project->id,
+            'host' => 'ksnrscanner.com',
+            'type' => 'custom',
+            'target_port' => 8080,
+            'ssl_enabled' => true,
+            'redirect_https' => true,
+            'status' => 'active',
+            'dns_mode' => 'manual',
+            'verified_at' => now(),
+        ]);
+
+        $this->patchJson("/api/domains/{$domain->id}", [
+            'aliases' => ['www.ksnrscanner.com'],
+            'proxy_routes' => [[
+                'path' => '/api/',
+                'target' => 'http://167.254.241.39:50295',
+                'read_timeout' => 120,
+                'strip_prefix' => false,
+                'pass_host_header' => true,
+            ]],
+            'custom_headers' => ['Access-Control-Allow-Origin' => '*'],
+        ])->assertOk()
+            ->assertJsonPath('data.aliases.0', 'www.ksnrscanner.com')
+            ->assertJsonPath('data.proxy_routes.0.path', '/api/')
+            ->assertJsonPath('data.proxy_routes.0.target', 'http://167.254.241.39:50295')
+            ->assertJsonPath('data.proxy_routes.0.read_timeout', 120);
+
+        $domain->refresh();
+        $traefik = app(TraefikService::class);
+        $labels = $traefik->labelsForProject($project, collect([$domain]));
+        $router = $traefik->routerName($domain);
+        $this->assertSame('(Host(`ksnrscanner.com`) || Host(`www.ksnrscanner.com`))', $labels["traefik.http.routers.{$router}.rule"]);
+
+        $yaml = (string) $traefik->dynamicConfigForDomain($domain);
+        $this->assertStringContainsString('(Host(`ksnrscanner.com`) || Host(`www.ksnrscanner.com`)) && PathPrefix(`/api/`)', $yaml);
+        $this->assertStringContainsString('http://167.254.241.39:50295', $yaml);
+        $this->assertStringContainsString('responseHeaderTimeout: 120s', $yaml);
+        $this->assertStringContainsString('certResolver: letsencrypt', $yaml);
+
+        Http::assertSent(fn ($req) => $req->method() === 'PUT' && str_contains($req->url(), '/v1/traefik/dynamic/cp-domain-'.$domain->id));
+    }
+
+    public function test_custom_ssl_import_syncs_to_traefik_and_switches_back_to_letsencrypt(): void
+    {
+        if (! function_exists('openssl_pkey_new')) {
+            $this->markTestSkipped('OpenSSL PHP extension is required.');
+        }
+        Sanctum::actingAs(User::factory()->create(['is_admin' => true]));
+        $node = Node::create([
+            'name' => 'ssl-node', 'agent_url' => 'http://127.0.0.1:9090', 'agent_token' => str_repeat('s', 48),
+            'status' => 'online', 'roles' => ['web'], 'labels' => [], 'last_heartbeat_at' => now(),
+        ]);
+        Http::fake([
+            '*/v1/traefik/dynamic/*' => Http::response(['data' => ['key' => 'cp-domain-ssl', 'removed' => false]]),
+            '*/v1/traefik/certificates' => Http::response(['data' => ['certificates' => []]]),
+        ]);
+
+        $project = $this->project();
+        $project->update(['node_id' => $node->id]);
+        $domain = Domain::create([
+            'project_id' => $project->id,
+            'host' => 'ksnrscanner.com',
+            'type' => 'custom',
+            'target_port' => 8080,
+            'ssl_enabled' => true,
+            'redirect_https' => true,
+            'status' => 'active',
+            'dns_mode' => 'manual',
+            'verified_at' => now(),
+        ]);
+
+        $tmpCnf = tempnam(sys_get_temp_dir(), 'cp-openssl-');
+        file_put_contents($tmpCnf, "[req]\ndistinguished_name=dn\n[dn]\n");
+        $sslOpts = ['config' => $tmpCnf, 'digest_alg' => 'sha256', 'private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA];
+        try {
+            $key = openssl_pkey_new($sslOpts);
+            $csr = $key !== false ? openssl_csr_new(['commonName' => 'ksnrscanner.com'], $key, $sslOpts) : false;
+            $cert = $csr !== false ? openssl_csr_sign($csr, null, $key, 30, $sslOpts) : false;
+            if ($cert === false) {
+                $this->markTestSkipped('Unable to generate test certificates with OpenSSL.');
+            }
+            openssl_x509_export($cert, $certPem);
+            openssl_pkey_export($key, $keyPem, null, $sslOpts);
+        } finally {
+            @unlink($tmpCnf);
+        }
+
+        $this->postJson("/api/domains/{$domain->id}/custom-ssl", [
+            'certificate' => (string) $certPem,
+            'private_key' => (string) $keyPem,
+        ])->assertOk()->assertJsonPath('data.has_custom_ssl', true);
+
+        $domain->refresh();
+        $yaml = (string) app(TraefikService::class)->dynamicConfigForDomain($domain);
+        $this->assertStringContainsString('/etc/traefik/dynamic/certs/cp-domain-'.$domain->id.'.crt', $yaml);
+        $this->assertStringContainsString('/etc/traefik/dynamic/certs/cp-domain-'.$domain->id.'.key', $yaml);
+
+        Http::assertSent(fn ($req) => $req->method() === 'PUT'
+            && str_contains($req->url(), '/v1/traefik/dynamic/cp-domain-'.$domain->id)
+            && str_contains((string) ($req['cert_pem'] ?? ''), 'BEGIN CERTIFICATE'));
+
+        // Switch back to Let's Encrypt in one click.
+        $this->postJson("/api/domains/{$domain->id}/ssl/issue", ['use_letsencrypt' => true])
+            ->assertOk()
+            ->assertJsonPath('data.domain.has_custom_ssl', false);
+
+        $this->assertFalse($domain->fresh()->has_custom_ssl);
+        Http::assertSent(fn ($req) => $req->method() === 'DELETE'
+            && str_contains($req->url(), '/v1/traefik/dynamic/cp-domain-'.$domain->id));
+    }
+
+    public function test_runtime_service_adapts_cloudpanel_nginx_server_block_and_locations(): void
+    {
+        $this->seed(\Database\Seeders\RuntimeTemplateSeeder::class);
+        $tmp = sys_get_temp_dir().DIRECTORY_SEPARATOR.'cp-nginx-vhost-'.bin2hex(random_bytes(5));
+        mkdir($tmp, 0775, true);
+        file_put_contents($tmp.'/index.html', '<h1>SPA</h1>');
+
+        try {
+            $project = Project::create([
+                'name' => 'Scanner UI',
+                'slug' => 'scanner-ui',
+                'type' => 'static',
+                'runtime' => 'static',
+                'deployment_method' => 'zip',
+                'port' => 8080,
+                'status' => 'draft',
+                'build_config' => [
+                    'custom_nginx_config' => <<<'NGINX'
+server {
+  listen 80;
+  listen [::]:80;
+  listen 443 ssl http2;
+  listen [::]:443 ssl http2;
+  {{ssl_certificate_key}}
+  {{ssl_certificate}}
+  server_name ksnrscanner.com www.ksnrscanner.com;
+  {{root}}
+
+  if ($scheme != "https") {
+    rewrite ^ https://$host$request_uri permanent;
+  }
+
+  index index.html;
+
+  location ^~ /api/ {
+    proxy_pass http://167.254.241.39:50295;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_read_timeout 120s;
+  }
+
+  location / {
+    try_files $uri $uri/ /index.html;
+  }
+}
+NGINX,
+                ],
+            ]);
+
+            app(RuntimeService::class)->render($project, 'static', $tmp, []);
+            $conf = (string) file_get_contents($tmp.'/.cloud-panel/nginx-static.conf');
+
+            $this->assertStringContainsString('listen 8080;', $conf);
+            $this->assertStringContainsString('listen [::]:8080;', $conf);
+            $this->assertStringNotContainsString('443 ssl', $conf);
+            $this->assertStringNotContainsString('{{ssl_certificate}}', $conf);
+            $this->assertStringNotContainsString('$scheme != "https"', $conf);
+            $this->assertStringContainsString('root /usr/share/nginx/html;', $conf);
+            $this->assertStringContainsString('proxy_pass http://167.254.241.39:50295;', $conf);
+            $this->assertStringContainsString('try_files $uri $uri/ /index.html;', $conf);
+        } finally {
+            \Illuminate\Support\Facades\File::deleteDirectory($tmp);
+        }
+    }
 }

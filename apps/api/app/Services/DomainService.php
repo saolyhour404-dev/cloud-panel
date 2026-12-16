@@ -133,6 +133,7 @@ class DomainService
         if ($this->traefik->isInternalHost($domain->host)) {
             $domain->update(['verified_at' => now(), 'status' => 'active', 'error_message' => null]);
             $this->ensureCertificateRecord($domain);
+            $this->syncDynamicConfig($domain->fresh(['project.node']));
             $this->alerts->resolve('domain_verification_failed', $domain);
             app(DeploymentService::class)->queueRoutingSync($domain->project);
 
@@ -159,6 +160,7 @@ class DomainService
             }
             $domain->update(['verified_at' => now(), 'status' => 'active', 'error_message' => null]);
             $this->ensureCertificateRecord($domain);
+            $this->syncDynamicConfig($domain->fresh(['project.node']));
             $this->alerts->resolve('domain_verification_failed', $domain);
             app(DeploymentService::class)->queueRoutingSync($domain->project);
 
@@ -186,6 +188,7 @@ class DomainService
 
         $domain->update(['verified_at' => now(), 'status' => 'active', 'error_message' => null]);
         $this->ensureCertificateRecord($domain);
+        $this->syncDynamicConfig($domain->fresh(['project.node']));
         $this->alerts->resolve('domain_verification_failed', $domain);
         app(DeploymentService::class)->queueRoutingSync($domain->project);
 
@@ -488,7 +491,7 @@ class DomainService
      *
      * @return array{certificate: SslCertificate|null, live_ssl: array<string, mixed>, sync: array<string, mixed>}
      */
-    public function issueCertificate(Domain $domain): array
+    public function issueCertificate(Domain $domain, bool $useLetsEncrypt = false): array
     {
         $domain->loadMissing(['project.node', 'certificate']);
 
@@ -522,6 +525,11 @@ class DomainService
         }
 
         $routingChanged = false;
+        if ($useLetsEncrypt && $domain->has_custom_ssl) {
+            $domain->update(['custom_ssl_cert' => null, 'custom_ssl_key' => null]);
+            $domain->certificate()->delete();
+            $routingChanged = true;
+        }
         if (! $domain->ssl_enabled) {
             $domain->update(['ssl_enabled' => true]);
             $routingChanged = true;
@@ -531,7 +539,9 @@ class DomainService
             $routingChanged = true;
         }
 
-        $cert = $this->ensureCertificateRecord($domain);
+        $this->syncDynamicConfig($domain->fresh(['project.node']));
+
+        $cert = $this->ensureCertificateRecord($domain->fresh());
         if ($cert && ! in_array($cert->status, ['active', 'expiring'], true)) {
             $cert->update([
                 'status' => 'issuing',
@@ -939,6 +949,72 @@ class DomainService
     }
 
     /**
+     * Push or remove this domain's Traefik dynamic file-provider config
+     * (custom imported SSL cert/key and/or path-based reverse proxy locations)
+     * on the project's node agent.
+     *
+     * @return array{synced: bool, warning: string|null}
+     */
+    public function syncDynamicConfig(Domain $domain): array
+    {
+        $domain->loadMissing('project.node');
+        $node = $domain->project?->node;
+        if (! $node) {
+            $node = Node::where('status', 'online')->orderByDesc('is_local')->first();
+        }
+        if (! $node || $node->status !== 'online') {
+            return ['synced' => false, 'warning' => 'No online node agent is available yet; dynamic Traefik config will be synced when the project deploys.'];
+        }
+
+        $key = $this->traefik->dynamicConfigKey($domain);
+        $yaml = $this->traefik->dynamicConfigForDomain($domain);
+        $hasCustomSsl = ! empty($domain->custom_ssl_cert) && ! empty($domain->custom_ssl_key)
+            && $domain->ssl_enabled
+            && ! in_array($domain->status, ['disabled', 'error'], true);
+
+        try {
+            if ($yaml === null && ! $hasCustomSsl) {
+                AgentClient::for($node)->removeTraefikDynamic($key);
+            } else {
+                AgentClient::for($node)->syncTraefikDynamic(
+                    $key,
+                    $yaml,
+                    $hasCustomSsl ? (string) $domain->custom_ssl_cert : null,
+                    $hasCustomSsl ? (string) $domain->custom_ssl_key : null,
+                );
+            }
+
+            return ['synced' => true, 'warning' => null];
+        } catch (AgentException $e) {
+            Log::warning('Unable to sync Traefik dynamic config for domain', [
+                'domain' => $domain->host,
+                'node' => $node->name,
+                'error' => $e->getMessage(),
+            ]);
+
+            return ['synced' => false, 'warning' => $e->getMessage()];
+        }
+    }
+
+    public function removeDynamicConfig(Domain $domain): void
+    {
+        $domain->loadMissing('project.node');
+        $node = $domain->project?->node ?: Node::where('status', 'online')->orderByDesc('is_local')->first();
+        if (! $node || $node->status !== 'online') {
+            return;
+        }
+        try {
+            AgentClient::for($node)->removeTraefikDynamic($this->traefik->dynamicConfigKey($domain));
+        } catch (AgentException $e) {
+            Log::warning('Unable to remove Traefik dynamic config for domain', [
+                'domain' => $domain->host,
+                'node' => $node->name,
+                'error' => $e->getMessage(),
+            ]);
+        }
+    }
+
+    /**
      * Pause or resume routing for a domain without deleting its configuration.
      */
     public function toggleStatus(Domain $domain, bool $enabled): Domain
@@ -948,6 +1024,7 @@ class DomainService
             : 'disabled';
 
         $domain->update(['status' => $nextStatus]);
+        $this->syncDynamicConfig($domain->fresh(['project.node']));
         if ($domain->project) {
             app(DeploymentService::class)->queueRoutingSync($domain->project);
         }

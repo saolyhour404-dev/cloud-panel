@@ -1337,13 +1337,14 @@ DOCKER;
             $supportFiles[] = $relative;
         };
 
+        $customNginx = is_string($config['custom_nginx_config'] ?? null) ? trim($config['custom_nginx_config']) : '';
         if (in_array($baseRuntime, ['laravel', 'php'], true)) {
             $public = $baseRuntime === 'laravel' || $this->workspaceHasPublicDir($workspace);
-            $put('.cloud-panel/nginx-app.conf', $this->nginxAppConfig($public, $port));
+            $put('.cloud-panel/nginx-app.conf', $this->nginxAppConfig($public, $port, $customNginx !== '' ? $customNginx : null));
             $put('.cloud-panel/start-app.sh', $this->startAppScript(), true);
         }
         if (in_array($baseRuntime, ['react', 'vue', 'static'], true)) {
-            $put('.cloud-panel/nginx-static.conf', $this->nginxStaticConfig(in_array($baseRuntime, ['react', 'vue'], true) || (bool) ($config['spa_fallback'] ?? false), $port));
+            $put('.cloud-panel/nginx-static.conf', $this->nginxStaticConfig(in_array($baseRuntime, ['react', 'vue'], true) || (bool) ($config['spa_fallback'] ?? false), $port, $customNginx !== '' ? $customNginx : null));
         }
 
         $dockerfileRelative = '.cloud-panel/Dockerfile';
@@ -1434,10 +1435,98 @@ DOCKER;
         return is_dir($workspace.'/public');
     }
 
-    protected function nginxAppConfig(bool $publicRoot, int $port = 8080): string
+    /**
+     * Normalize a user-supplied custom Nginx server block (including CloudPanel
+     * templates with {{root}}, {{ssl_certificate}}, listen 80/443, etc.) so it
+     * runs cleanly behind Traefik on the container's internal HTTP port.
+     */
+    protected function adaptCustomNginxServerBlock(string $raw, string $root, int $port): string
+    {
+        $clean = str_replace(["\0", "\r\n", "\r"], ['', "\n", "\n"], trim($raw));
+        // Substitute supported placeholders and drop edge-only CloudPanel placeholders (Traefik terminates TLS).
+        $clean = str_replace([
+            '{{PORT}}',
+            '{{port}}',
+            '{{ROOT}}',
+            '{{root}}',
+            '{{ssl_certificate_key}}',
+            '{{ssl_certificate}}',
+            '{{nginx_access_log}}',
+            '{{nginx_error_log}}',
+            '{{settings}}',
+        ], [
+            (string) $port,
+            (string) $port,
+            "root {$root};",
+            "root {$root};",
+            '',
+            '',
+            '',
+            '',
+            '',
+        ], $clean);
+
+        // Strip TLS listen directives and HTTP->HTTPS scheme rewrites inside the container (Traefik handles TLS).
+        $clean = (string) preg_replace('/^[ \t]*listen[ \t]+(?:\[::\]:)?443\b[^;\n]*;[ \t]*\n?/mi', '', $clean);
+        $clean = (string) preg_replace('/^[ \t]*if\s*\(\s*\$scheme\s*!=\s*["\']?https["\']?\s*\)\s*\{[^}]*\}[ \t]*\n?/mi', '', $clean);
+
+        // Rewrite `listen 80;` / `listen [::]:80;` to the container's listening port.
+        if (! preg_match('/\blisten\s+(?:\[::\]:)?'.preg_quote((string) $port, '/').'\b/', $clean)) {
+            $clean = (string) preg_replace('/^([ \t]*listen[ \t]+)80(\b[^;\n]*;)/mi', '${1}'.$port.'${2}', $clean);
+            $clean = (string) preg_replace('/^([ \t]*listen[ \t]+\[::\]:)80(\b[^;\n]*;)/mi', '${1}'.$port.'${2}', $clean);
+        }
+
+        // Collapse excessive blank lines left after stripping edge directives.
+        $clean = (string) preg_replace("/\n{3,}/", "\n\n", $clean);
+
+        return trim($clean)."\n";
+    }
+
+    protected function indentNginxBlock(string $snippet, int $spaces = 4): string
+    {
+        $prefix = str_repeat(' ', $spaces);
+        $lines = explode("\n", str_replace(["\0", "\r\n", "\r"], ['', "\n", "\n"], trim($snippet)));
+
+        return implode("\n", array_map(fn (string $l) => trim($l) === '' ? '' : $prefix.$l, $lines));
+    }
+
+    protected function nginxAppConfig(bool $publicRoot, int $port = 8080, ?string $customNginx = null): string
     {
         $root = $publicRoot ? '/var/www/html/public' : '/var/www/html';
         $tryFiles = $publicRoot ? '$uri $uri/ /index.php?$query_string' : '$uri $uri/ =404';
+        $custom = is_string($customNginx) ? trim($customNginx) : '';
+
+        if ($custom !== '' && preg_match('/\bhttp\s*\{/i', $custom)) {
+            return $this->adaptCustomNginxServerBlock($custom, $root, $port);
+        }
+
+        if ($custom !== '' && preg_match('/\bserver\s*\{/i', $custom)) {
+            $serverBlock = $this->indentNginxBlock($this->adaptCustomNginxServerBlock($custom, $root, $port), 4);
+
+            return <<<NGINX
+worker_processes auto;
+error_log /dev/stderr warn;
+pid /tmp/nginx.pid;
+
+events {
+    worker_connections 1024;
+}
+
+http {
+    include /etc/nginx/mime.types;
+    default_type application/octet-stream;
+    access_log /dev/stdout;
+    client_max_body_size 64m;
+    sendfile on;
+    keepalive_timeout 65;
+    server_tokens off;
+
+{$serverBlock}
+}
+NGINX;
+        }
+
+        $extraLocations = $custom !== '' ? "\n".$this->indentNginxBlock($custom, 8)."\n" : '';
 
         return <<<NGINX
 worker_processes auto;
@@ -1462,7 +1551,7 @@ http {
         server_name _;
         root {$root};
         index index.php index.html index.htm;
-
+{$extraLocations}
         location / {
             try_files {$tryFiles};
         }
@@ -1484,20 +1573,28 @@ http {
 NGINX;
     }
 
-    protected function nginxStaticConfig(bool $spa, int $port = 8080): string
+    protected function nginxStaticConfig(bool $spa, int $port = 8080, ?string $customNginx = null): string
     {
+        $root = '/usr/share/nginx/html';
         $tryFiles = $spa ? '$uri $uri/ /index.html' : '$uri $uri.html $uri/ =404';
+        $custom = is_string($customNginx) ? trim($customNginx) : '';
+
+        if ($custom !== '' && preg_match('/\bserver\s*\{/i', $custom)) {
+            return $this->adaptCustomNginxServerBlock($custom, $root, $port);
+        }
+
+        $extraLocations = $custom !== '' ? "\n".$this->indentNginxBlock($custom, 4)."\n" : '';
 
         return <<<NGINX
 server {
     listen {$port};
     listen [::]:{$port};
     server_name _;
-    root /usr/share/nginx/html;
+    root {$root};
     index index.html;
     server_tokens off;
     client_max_body_size 64m;
-
+{$extraLocations}
     location / {
         try_files {$tryFiles};
     }

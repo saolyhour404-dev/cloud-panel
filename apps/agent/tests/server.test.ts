@@ -201,4 +201,33 @@ describe('agent http api', () => {
     const composeRes = await request(app).post('/v1/compose/down').set(badCompose.headers).send(badCompose.raw);
     expect(composeRes.status).toBe(422);
   });
+
+  it('requires signature and delegates Traefik dynamic sync/delete requests', async () => {
+    const calls: unknown[] = [];
+    const dynDocker = {
+      syncTraefikDynamicConfig: async (spec: unknown) => {
+        calls.push(['sync', spec]);
+        return { key: 'cp-domain-1', configPath: '/etc/traefik/dynamic/cp-domain-1.yml', certPath: null, keyPath: null, removed: false };
+      },
+      removeTraefikDynamicConfig: async (key: string) => {
+        calls.push(['remove', key]);
+        return { key, removed: true };
+      },
+    } as never;
+    const dynApp = createApp({ config, dockerService: dynDocker }).app;
+
+    const unsigned = await request(dynApp).put('/v1/traefik/dynamic/cp-domain-1').send({ yaml: 'http: {}' });
+    expect(unsigned.status).toBe(401);
+
+    const putReq = signed('PUT', '/v1/traefik/dynamic/cp-domain-1', { yaml: 'http: {}', cert_pem: null, key_pem: null });
+    const putRes = await request(dynApp).put('/v1/traefik/dynamic/cp-domain-1').set(putReq.headers).send(putReq.raw);
+    expect(putRes.status).toBe(200);
+    expect(putRes.body.data.key).toBe('cp-domain-1');
+
+    const delReq = signed('DELETE', '/v1/traefik/dynamic/cp-domain-1');
+    const delRes = await request(dynApp).delete('/v1/traefik/dynamic/cp-domain-1').set(delReq.headers);
+    expect(delRes.status).toBe(200);
+    expect(delRes.body.data.removed).toBe(true);
+    expect(calls).toHaveLength(2);
+  });
 });
