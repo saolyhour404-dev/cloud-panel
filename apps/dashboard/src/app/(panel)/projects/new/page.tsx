@@ -367,8 +367,10 @@ export default function NewProjectPage() {
       let created;
       if (zipFile) {
         // Create the project first, then stream the archive through the dedicated upload endpoint.
+        // When deploy_now is enabled, let the background deployment worker sync the Files volume
+        // so large ZIP uploads finish immediately without risking proxy timeouts.
         created = await projectsApi.create(payload);
-        await projectsApi.uploadSource(created.id, zipFile);
+        await projectsApi.uploadSource(created.id, zipFile, { skip_sync: Boolean(data.deploy_now) });
       } else {
         created = await projectsApi.create(payload);
       }

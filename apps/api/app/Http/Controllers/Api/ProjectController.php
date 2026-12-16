@@ -874,6 +874,7 @@ class ProjectController extends Controller
 
         $detected = null;
         $filesSynced = false;
+        $willDeployNow = $request->boolean('deploy') || $request->boolean('skip_sync');
         if ($project->source_archive_path && is_file($project->source_archive_path)) {
             try {
                 $detected = $this->runtimes->detectFromZip($project->source_archive_path);
@@ -881,7 +882,12 @@ class ProjectController extends Controller
             } catch (\Throwable) {
                 // Detection is best-effort; full detection also runs during deployment.
             }
-            $filesSynced = $this->deployments->syncArchiveToVolume($project->fresh(), $project->source_archive_path);
+            // Only sync synchronously on upload-only requests. When deploying immediately,
+            // the background deployment worker syncs the workspace to the Files volume
+            // so large ZIP uploads never hit HTTP proxy timeouts.
+            if (! $willDeployNow) {
+                $filesSynced = $this->deployments->syncArchiveToVolume($project->fresh(), $project->source_archive_path);
+            }
         }
 
         $deployment = null;

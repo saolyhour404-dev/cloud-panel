@@ -1548,6 +1548,9 @@ if [ -f artisan ]; then
   fi
 fi
 
+mkdir -p storage/framework/cache storage/framework/sessions storage/framework/views storage/logs bootstrap/cache 2>/dev/null || true
+chown -R www-data:www-data storage bootstrap/cache 2>/dev/null || true
+
 php-fpm -D
 exec nginx -g 'daemon off;'
 SH;

@@ -255,10 +255,11 @@ export const projectsApi = {
     apiFetch<ApiEnvelope<import('@cloud-panel/types').DetectedRuntimeMeta>>('/api/projects/detect-source', { method: 'POST', body: payload }).then((r) => r.data),
   detectProject: (id: string, apply = false) =>
     apiFetch<{ data: import('@cloud-panel/types').DetectedRuntimeMeta; project?: Project; message: string }>(`/api/projects/${id}/detect`, { method: 'POST', body: { apply } }),
-  uploadSource: (id: string, file: File, options: { deploy?: boolean } = {}) => {
+  uploadSource: (id: string, file: File, options: { deploy?: boolean; skip_sync?: boolean } = {}) => {
     const fd = new FormData();
     fd.append('source', file);
     if (options.deploy) fd.append('deploy', '1');
+    if (options.skip_sync) fd.append('skip_sync', '1');
     return apiFetch<{ data: { uploaded: boolean; files_synced?: boolean; size_bytes: number; detected?: import('@cloud-panel/types').DetectedRuntimeMeta | null; deployment?: Deployment | null }; message?: string }>(`/api/projects/${id}/source`, { method: 'POST', formData: fd });
   },
   env: (id: string) => apiFetch<ApiEnvelope<EnvironmentVariable[]>>(`/api/projects/${id}/environment`).then((r) => r.data),

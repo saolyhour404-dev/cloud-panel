@@ -5,6 +5,10 @@ const apiTarget = process.env.API_INTERNAL_URL || "http://127.0.0.1:8000";
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   transpilePackages: ["@cloud-panel/shared", "@cloud-panel/types"],
+  experimental: {
+    proxyTimeout: 600_000,
+    proxyClientMaxBodySize: "520mb",
+  },
   turbopack: {
     rules: {
       "*.css": {
