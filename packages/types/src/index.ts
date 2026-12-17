@@ -940,3 +940,127 @@ export type AgentContainer = {
   labels: Record<string, string>;
   ports: { container: number; host?: number; protocol: string; public?: number }[];
 };
+
+export type DeployHookInfo = {
+  enabled: boolean;
+  url: string | null;
+};
+
+export type EnvGroupVariable = {
+  id: string;
+  env_group_id: string;
+  key: string;
+  masked_value: string;
+  is_secret: boolean;
+  build_time: boolean;
+  created_at?: ISODate;
+  updated_at?: ISODate;
+};
+
+export type EnvGroup = {
+  id: string;
+  name: string;
+  description: string | null;
+  variables?: EnvGroupVariable[];
+  projects?: Array<{ id: string; name: string; slug: string }>;
+  created_at?: ISODate;
+  updated_at?: ISODate;
+};
+
+export type CatalogApp = {
+  id: string;
+  name: string;
+  category: string;
+  tagline: string;
+  image: string;
+  port: number;
+  start_command?: string | null;
+  health_path: string;
+  memory_limit_mb: number;
+  cpu_limit: number;
+  env: Array<{ key: string; value?: string; generate?: string; is_secret: boolean }>;
+  docs_url?: string;
+};
+
+export type UptimeCheck = {
+  id: number;
+  uptime_monitor_id: string;
+  status: 'up' | 'down';
+  status_code: number | null;
+  latency_ms: number | null;
+  error_message: string | null;
+  checked_at: ISODate;
+};
+
+export type UptimeMonitor = {
+  id: string;
+  name: string;
+  url: string;
+  method: 'GET' | 'HEAD' | 'POST';
+  interval_seconds: number;
+  timeout_seconds: number;
+  expected_status: number;
+  keyword: string | null;
+  enabled: boolean;
+  status: 'up' | 'down' | 'pending';
+  last_status_code: number | null;
+  last_latency_ms: number | null;
+  last_error: string | null;
+  ssl_expires_at: ISODate | null;
+  uptime_24h: number | null;
+  consecutive_failures: number;
+  last_checked_at: ISODate | null;
+  project_id: string | null;
+  project?: { id: string; name: string; slug: string } | null;
+  checks?: UptimeCheck[];
+  created_at?: ISODate;
+  updated_at?: ISODate;
+};
+
+export type ScheduledTaskRun = {
+  id: string;
+  scheduled_task_id: string;
+  status: 'running' | 'succeeded' | 'failed';
+  exit_code: number | null;
+  output: string | null;
+  duration_ms: number | null;
+  triggered_by: string;
+  started_at: ISODate;
+  finished_at: ISODate | null;
+};
+
+export type ScheduledTask = {
+  id: string;
+  name: string;
+  target_type: 'project' | 'game_server';
+  target_id: string;
+  command: string;
+  cron_expression: string;
+  enabled: boolean;
+  timeout_seconds: number;
+  last_status: string | null;
+  last_run_at: ISODate | null;
+  next_run_at: ISODate | null;
+  runs?: ScheduledTaskRun[];
+  created_at?: ISODate;
+  updated_at?: ISODate;
+};
+
+export type DatabaseQueryResult = {
+  exit_code: number;
+  output: string;
+  duration_ms: number;
+};
+
+export type MinecraftProperties = {
+  exists: boolean;
+  properties: Record<string, string>;
+  raw: string;
+};
+
+export type MinecraftPlayers = {
+  online: number;
+  max: number;
+  players: string[];
+  raw: string;
+};

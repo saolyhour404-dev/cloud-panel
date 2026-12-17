@@ -5,12 +5,12 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Activity, Archive, Bell, ChevronRight, Cloud, Command, Container, Database, FolderKanban, Gamepad2, Globe2,
-  LayoutDashboard, LogOut, Menu, Moon, Network, Plus, Rocket, Search, Server, Settings, SquareTerminal, Sun, X,
+  Activity, Archive, Bell, Boxes, ChevronRight, Cloud, Command, Container, Database, FolderKanban, Gamepad2, Globe2,
+  HeartPulse, LayoutDashboard, LogOut, Menu, Moon, Network, Plus, Rocket, Search, Server, Settings, SquareTerminal, Sun, X,
 } from 'lucide-react';
 import { cn } from '@cloud-panel/shared';
 import type { Overview } from '@cloud-panel/types';
-import { overviewApi } from '@/lib/api';
+import { databasesApi, domainsApi, gameServersApi, nodesApi, overviewApi, projectsApi } from '@/lib/api';
 import { useAuth, useTheme } from '@/components/providers';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/overlays';
@@ -23,6 +23,7 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
     items: [
       { href: '/', label: 'Overview', icon: LayoutDashboard },
       { href: '/projects', label: 'Projects', icon: FolderKanban },
+      { href: '/catalog', label: 'App Catalog', icon: Boxes },
       { href: '/game-servers', label: 'Game Servers', icon: Gamepad2 },
       { href: '/databases', label: 'Databases', icon: Database },
       { href: '/domains', label: 'Domains', icon: Globe2 },
@@ -37,6 +38,7 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
       { href: '/nodes', label: 'Nodes', icon: Server },
       { href: '/backups', label: 'Backups', icon: Archive },
       { href: '/monitoring', label: 'Monitoring', icon: Activity },
+      { href: '/uptime', label: 'Uptime', icon: HeartPulse },
       { href: '/terminal', label: 'Terminal', icon: SquareTerminal },
     ],
   },
@@ -49,6 +51,7 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
 const PAGE_META: { prefix: string; title: string; section: string }[] = [
   { prefix: '/projects/new', title: 'New Project', section: 'Projects' },
   { prefix: '/projects', title: 'Projects', section: 'Workspace' },
+  { prefix: '/catalog', title: 'App Catalog', section: 'Workspace' },
   { prefix: '/game-servers/new', title: 'New Game Server', section: 'Game Servers' },
   { prefix: '/game-servers', title: 'Game Servers', section: 'Workspace' },
   { prefix: '/databases', title: 'Databases', section: 'Workspace' },
@@ -59,6 +62,7 @@ const PAGE_META: { prefix: string; title: string; section: string }[] = [
   { prefix: '/nodes', title: 'Nodes', section: 'Infrastructure' },
   { prefix: '/backups', title: 'Backups', section: 'Infrastructure' },
   { prefix: '/monitoring', title: 'Monitoring', section: 'Infrastructure' },
+  { prefix: '/uptime', title: 'Uptime Monitor', section: 'Infrastructure' },
   { prefix: '/terminal', title: 'Terminal', section: 'Infrastructure' },
   { prefix: '/settings', title: 'Settings', section: 'System' },
   { prefix: '/', title: 'Overview', section: 'Workspace' },
@@ -195,6 +199,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, [pathname]);
 
   const overview = useQuery({ queryKey: ['overview'], queryFn: overviewApi.overview, enabled: Boolean(user), refetchInterval: 30_000 });
+  const paletteProjects = useQuery({ queryKey: ['palette-projects'], queryFn: () => projectsApi.list({ per_page: 25 }), enabled: Boolean(user) && paletteOpen, staleTime: 30_000 });
+  const paletteDbs = useQuery({ queryKey: ['palette-databases'], queryFn: () => databasesApi.list(), enabled: Boolean(user) && paletteOpen, staleTime: 30_000 });
+  const paletteGames = useQuery({ queryKey: ['palette-games'], queryFn: () => gameServersApi.list(), enabled: Boolean(user) && paletteOpen, staleTime: 30_000 });
+  const paletteNodes = useQuery({ queryKey: ['palette-nodes'], queryFn: () => nodesApi.list(), enabled: Boolean(user) && paletteOpen, staleTime: 30_000 });
+  const paletteDomains = useQuery({ queryKey: ['palette-domains'], queryFn: () => domainsApi.list(), enabled: Boolean(user) && paletteOpen, staleTime: 30_000 });
 
   const handleLogout = async () => {
     await logout();
@@ -227,7 +236,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const alerts = overviewData?.alerts ?? [];
   const stats = overviewData?.stats;
   const nodesOk = stats ? stats.nodes_online === stats.nodes_total && stats.nodes_total > 0 : false;
-  const navLinks = NAV_GROUPS.flatMap((g) => g.items).filter((i) => i.label.toLowerCase().includes(paletteQuery.toLowerCase()));
+  const q = paletteQuery.trim().toLowerCase();
+  const navLinks = NAV_GROUPS.flatMap((g) => g.items).filter((i) => !q || i.label.toLowerCase().includes(q));
+  const createItems = [
+    { href: '/projects/new', label: 'New project', icon: Plus },
+    { href: '/game-servers/new', label: 'New game server', icon: Gamepad2 },
+    { href: '/databases', label: 'Create database', icon: Database },
+    { href: '/domains', label: 'Add domain', icon: Globe2 },
+  ].filter((i) => !q || i.label.toLowerCase().includes(q));
+  const resourceHits = [
+    ...(paletteProjects.data?.data ?? []).map((p) => ({ href: `/projects/${p.id}`, label: p.name, sub: p.runtime || p.status, kind: 'Project', icon: FolderKanban })),
+    ...(paletteDbs.data ?? []).map((d) => ({ href: `/databases/${d.id}`, label: d.name, sub: `${d.engine} ${d.version}`, kind: 'Database', icon: Database })),
+    ...(paletteGames.data ?? []).map((g) => ({ href: `/game-servers/${g.id}`, label: g.name, sub: g.status, kind: 'Game', icon: Gamepad2 })),
+    ...(paletteNodes.data ?? []).map((n) => ({ href: `/nodes/${n.id}`, label: n.name, sub: n.status, kind: 'Node', icon: Server })),
+    ...(paletteDomains.data ?? []).map((d) => ({ href: '/domains', label: d.host, sub: d.protocol, kind: 'Domain', icon: Globe2 })),
+  ].filter((r) => !q ? false : r.label.toLowerCase().includes(q) || (r.sub || '').toLowerCase().includes(q) || r.kind.toLowerCase().includes(q)).slice(0, 10);
+  const totalPaletteMatches = createItems.length + navLinks.length + resourceHits.length;
   const initials = user.name.split(' ').map((p) => p[0]).slice(0, 2).join('').toUpperCase() || 'A';
 
   return (
@@ -315,30 +339,45 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 autoFocus
                 value={paletteQuery}
                 onChange={(e) => setPaletteQuery(e.target.value)}
-                placeholder="Jump to a page or create something…"
+                placeholder="Search projects, databases, game servers, nodes, or pages…"
                 className="h-12 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground/65"
               />
               <kbd className="rounded border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">ESC</kbd>
             </div>
-            <div className="max-h-[52vh] overflow-y-auto p-2">
-              <p className="px-3 pb-1.5 pt-2 text-[10.5px] font-semibold uppercase tracking-[0.1em] text-muted-foreground/70">Create</p>
-              {[
-                { href: '/projects/new', label: 'New project', icon: Plus },
-                { href: '/game-servers/new', label: 'New game server', icon: Gamepad2 },
-                { href: '/databases', label: 'Create database', icon: Database },
-                { href: '/domains', label: 'Add domain', icon: Globe2 },
-              ].filter((i) => i.label.toLowerCase().includes(paletteQuery.toLowerCase())).map((item) => (
-                <button key={item.href} onClick={() => router.push(item.href)} className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-[13px] text-foreground transition-colors hover:bg-muted">
-                  <item.icon className="size-4 text-muted-foreground" /> {item.label}
-                </button>
-              ))}
-              <p className="mt-2 px-3 pb-1.5 pt-2 text-[10.5px] font-semibold uppercase tracking-[0.1em] text-muted-foreground/70">Navigate</p>
-              {navLinks.map((item) => (
-                <button key={item.href} onClick={() => router.push(item.href)} className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-[13px] text-sidebar-foreground transition-colors hover:bg-muted hover:text-foreground">
-                  <item.icon className="size-4 text-muted-foreground" /> {item.label}
-                </button>
-              ))}
-              {navLinks.length === 0 ? <p className="px-3 py-6 text-center text-sm text-muted-foreground">No matches for “{paletteQuery}”</p> : null}
+            <div className="max-h-[56vh] overflow-y-auto p-2">
+              {resourceHits.length > 0 ? (
+                <>
+                  <p className="px-3 pb-1.5 pt-2 text-[10.5px] font-semibold uppercase tracking-[0.1em] text-muted-foreground/70">Resources</p>
+                  {resourceHits.map((item) => (
+                    <button key={`${item.kind}-${item.href}-${item.label}`} onClick={() => { setPaletteOpen(false); router.push(item.href); }} className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-[13px] text-foreground transition-colors hover:bg-muted">
+                      <item.icon className="size-4 shrink-0 text-primary" />
+                      <span className="min-w-0 flex-1 truncate font-medium">{item.label}</span>
+                      <span className="rounded-md bg-muted px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground">{item.kind}</span>
+                    </button>
+                  ))}
+                </>
+              ) : null}
+              {createItems.length > 0 ? (
+                <>
+                  <p className="mt-1 px-3 pb-1.5 pt-2 text-[10.5px] font-semibold uppercase tracking-[0.1em] text-muted-foreground/70">Create</p>
+                  {createItems.map((item) => (
+                    <button key={item.href} onClick={() => { setPaletteOpen(false); router.push(item.href); }} className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-[13px] text-foreground transition-colors hover:bg-muted">
+                      <item.icon className="size-4 text-muted-foreground" /> {item.label}
+                    </button>
+                  ))}
+                </>
+              ) : null}
+              {navLinks.length > 0 ? (
+                <>
+                  <p className="mt-2 px-3 pb-1.5 pt-2 text-[10.5px] font-semibold uppercase tracking-[0.1em] text-muted-foreground/70">Navigate</p>
+                  {navLinks.map((item) => (
+                    <button key={item.href} onClick={() => { setPaletteOpen(false); router.push(item.href); }} className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-[13px] text-sidebar-foreground transition-colors hover:bg-muted hover:text-foreground">
+                      <item.icon className="size-4 text-muted-foreground" /> {item.label}
+                    </button>
+                  ))}
+                </>
+              ) : null}
+              {totalPaletteMatches === 0 ? <p className="px-3 py-6 text-center text-sm text-muted-foreground">No matches for “{paletteQuery}”</p> : null}
             </div>
           </div>
         </div>

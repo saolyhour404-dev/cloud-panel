@@ -236,7 +236,9 @@ class DomainService
             'primary_domain' => $domain->host,
             'domains' => [$domain->host],
             'issuer' => $internal ? 'Internal development domain' : ($cert->issuer ?: null),
-            'status' => $internal ? 'internal' : ($cert->exists && $cert->expires_at ? $cert->status : 'pending'),
+            'status' => $internal
+                ? 'internal'
+                : ($cert->exists && ($cert->expires_at || $cert->status === 'issuing') ? $cert->status : 'pending'),
             'last_checked_at' => now(),
         ]);
         if ($internal) {
@@ -323,6 +325,51 @@ class DomainService
     }
 
     /**
+     * Automatically verify pending manual-DNS domains as soon as their A/AAAA/CNAME
+     * record resolves to this server, activating Traefik routing and auto-SSL.
+     */
+    public function autoVerifyPendingDomains(int $limit = 10): int
+    {
+        $verified = 0;
+        $pending = Domain::with(['project.node'])
+            ->whereNull('verified_at')
+            ->where('status', 'pending')
+            ->where('dns_mode', 'manual')
+            ->where(function ($q) {
+                $q->whereNull('last_checked_at')
+                    ->orWhere('last_checked_at', '<', now()->subSeconds(55));
+            })
+            ->limit($limit)
+            ->get();
+
+        foreach ($pending as $domain) {
+            if ($this->traefik->isInternalHost($domain->host)) {
+                continue;
+            }
+            $propagation = $this->checkPropagation($domain);
+            if ($this->routingMatchesTarget($propagation)) {
+                $domain->update([
+                    'verified_at' => now(),
+                    'status' => 'active',
+                    'error_message' => null,
+                    'last_checked_at' => now(),
+                ]);
+                $this->ensureCertificateRecord($domain);
+                $this->syncDynamicConfig($domain->fresh(['project.node']));
+                $this->alerts->resolve('domain_verification_failed', $domain);
+                if ($domain->project) {
+                    app(DeploymentService::class)->queueRoutingSync($domain->project);
+                }
+                $verified++;
+            } else {
+                $domain->update(['last_checked_at' => now()]);
+            }
+        }
+
+        return $verified;
+    }
+
+    /**
      * Read issued certificates from Traefik ACME storage on every online node and
      * reconcile SSL certificate rows. Never marks a certificate active before it exists.
      *
@@ -330,6 +377,10 @@ class DomainService
      */
     public function syncCertificates(): array
     {
+        if (! app()->runningUnitTests()) {
+            $this->autoVerifyPendingDomains();
+        }
+
         $summary = ['checked' => 0, 'active' => 0, 'pending' => 0, 'errors' => []];
         $warningDays = (int) $this->settings->get('ssl_expiry_warning_days', 14);
 
@@ -338,21 +389,29 @@ class DomainService
         foreach (Node::where('status', 'online')->get() as $node) {
             try {
                 $result = AgentClient::for($node)->traefikCertificates();
+                $nodeHasErrors = ! empty($result['warning']);
                 if (! empty($result['warning'])) {
                     $summary['errors'][] = "{$node->name}: {$result['warning']}";
-                } else {
-                    $cleanNodeIds[] = $node->id;
                 }
                 foreach (($result['certificates'] ?? []) as $cert) {
                     if (is_array($cert)) {
+                        if (! empty($cert['error'])) {
+                            $nodeHasErrors = true;
+                            $summary['errors'][] = "{$node->name}: ".(string) $cert['error'];
+                        }
                         $cert['_node_id'] = $node->id;
                         $certificates[] = $cert;
                     }
+                }
+                if (! $nodeHasErrors) {
+                    $cleanNodeIds[] = $node->id;
                 }
             } catch (AgentException $e) {
                 $summary['errors'][] = "{$node->name}: ".$e->getMessage();
             }
         }
+
+        $liveProbesRemaining = 5;
 
         foreach (Domain::with(['project.node', 'certificate'])->whereNotNull('verified_at')->whereNotIn('status', ['disabled', 'error'])->get() as $domain) {
             $summary['checked']++;
@@ -435,10 +494,30 @@ class DomainService
                     continue;
                 }
 
+                // Nudge Traefik's on-demand ACME issuance via a live SNI handshake and
+                // reconcile immediately if a valid public certificate is already served
+                // (e.g., freshly issued by Traefik or terminated at Cloudflare).
+                if (
+                    ! app()->runningUnitTests()
+                    && $liveProbesRemaining > 0
+                    && ! str_starts_with(strtolower($domain->host), '*.')
+                ) {
+                    $liveProbesRemaining--;
+                    $live = $this->verifyLiveSsl($domain);
+                    if (! empty($live['valid'])) {
+                        $summary['active']++;
+                        continue;
+                    }
+                }
+
+                $stillIssuing = $cert->status === 'issuing'
+                    && $cert->updated_at
+                    && $cert->updated_at->gt(now()->subMinutes(5));
+
                 $summary['pending']++;
                 $cert->update([
-                    'status' => 'pending',
-                    'renewal_status' => 'idle',
+                    'status' => $stillIssuing ? 'issuing' : 'pending',
+                    'renewal_status' => $stillIssuing ? 'renewing' : 'idle',
                     'last_checked_at' => now(),
                     'error_message' => $error,
                 ]);

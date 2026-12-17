@@ -58,4 +58,38 @@ class WebhookController extends Controller
 
         return response()->json(['message' => 'Deployment queued.', 'data' => ['deployment_id' => $deployment->id, 'number' => $deployment->number]], 202);
     }
+
+    /**
+     * Secret Deploy Hook URL for CI/CD (GitHub Actions, GitLab CI, custom scripts).
+     * Authenticated solely by the per-project random token in the URL.
+     */
+    public function deployHook(Request $request, string $token): JsonResponse
+    {
+        if (strlen($token) < 32) {
+            return response()->json(['message' => 'Invalid deploy hook token.'], 401);
+        }
+        $project = Project::query()->where('deploy_hook_token', $token)->first();
+        if (! $project) {
+            return response()->json(['message' => 'Invalid deploy hook token.'], 401);
+        }
+        try {
+            $deployment = $this->deployments->queue($project, 'deploy-hook', [
+                'ip' => $request->ip(),
+                'note' => is_string($request->input('note')) ? mb_substr($request->input('note'), 0, 120) : null,
+            ]);
+        } catch (ConflictHttpException $e) {
+            return response()->json(['message' => 'A deployment is already in progress.'], 409);
+        } catch (\App\Exceptions\OperationException $e) {
+            return response()->json(['message' => 'Deployment could not be queued: '.$e->getMessage()], 422);
+        }
+
+        return response()->json([
+            'message' => 'Deployment queued.',
+            'data' => [
+                'project' => $project->slug,
+                'deployment_id' => $deployment->id,
+                'number' => $deployment->number,
+            ],
+        ], 202);
+    }
 }

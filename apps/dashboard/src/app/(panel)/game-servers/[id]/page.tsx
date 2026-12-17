@@ -5,13 +5,15 @@ import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { AlertTriangle, ArrowLeft, Copy, Eye, FolderKanban, Gamepad2, KeyRound, Play, Puzzle, RefreshCw, RotateCw, Save, ScrollText, Settings2, ShieldCheck, Square, SquareTerminal, Terminal, Trash2, Users, Wrench } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Clock, Copy, Eye, FolderKanban, Gamepad2, KeyRound, Play, Puzzle, RefreshCw, RotateCw, Save, ScrollText, Settings2, ShieldCheck, Square, SquareTerminal, Terminal, Trash2, Users, Wrench } from 'lucide-react';
 import { cn, formatDate, formatMb, getErrorMessage, relativeTime } from '@cloud-panel/shared';
 import type { Backup, GameServer, GameVariable } from '@cloud-panel/types';
 import { ApiError, backupsApi, gameServersApi } from '@/lib/api';
 import { PageHeader, EmptyState, ErrorState, ConfirmDialog, NameConfirmDialog, CopyButton, StatCard } from '@/components/shared';
 import { FileManager } from '@/components/file-manager';
 import { MinecraftModrinthTab } from '@/components/minecraft-modrinth';
+import { MinecraftToolsPanel } from '@/components/minecraft-tools-panel';
+import { ScheduledTasksPanel } from '@/components/scheduled-tasks-panel';
 import { TerminalPane } from '@/components/terminal-pane';
 import { gameTone } from '../page';
 import { Button } from '@/components/ui/button';
@@ -24,6 +26,8 @@ const TABS = [
   { value: 'console', label: 'Console', icon: SquareTerminal },
   { value: 'files', label: 'Files', icon: FolderKanban },
   { value: 'modrinth', label: 'Plugins & Mods', icon: Puzzle },
+  { value: 'mc-tools', label: 'Players & Config', icon: Users },
+  { value: 'cron', label: 'Cron Jobs', icon: Clock },
   { value: 'logs', label: 'Logs', icon: ScrollText },
   { value: 'backups', label: 'Backups', icon: ShieldCheck },
   { value: 'settings', label: 'Startup & settings', icon: Settings2 },
@@ -78,7 +82,7 @@ export default function GameServerDetailPage() {
 
   const s = server;
   const isMinecraftJava = s.template?.game === 'minecraft-java' || (Boolean(s.image?.startsWith('itzg/minecraft-server')) && s.template?.game !== 'minecraft-bedrock');
-  const tabs = TABS.filter((t) => t.value !== 'modrinth' || isMinecraftJava);
+  const tabs = TABS.filter((t) => (t.value !== 'modrinth' && t.value !== 'mc-tools') || isMinecraftJava);
   const busy = action.isPending || ['installing', 'stopping'].includes(s.status);
   const address = `${s.public_host || 'your-server-ip'}:${s.host_port || s.port}`;
   const quickCommands = s.template?.game === 'minecraft-java' ? ['list', 'say Hello from Cloud Panel', 'save-all'] : s.template?.game === 'minecraft-bedrock' ? ['list', 'say Hello from Cloud Panel', 'save hold'] : ['status', 'help'];
@@ -185,6 +189,16 @@ export default function GameServerDetailPage() {
               </CardContent>
             </Card>
           </div>
+        </TabsContent>
+
+        {isMinecraftJava ? (
+          <TabsContent value="mc-tools">
+            <MinecraftToolsPanel server={s} />
+          </TabsContent>
+        ) : null}
+
+        <TabsContent value="cron">
+          <ScheduledTasksPanel targetType="game_server" targetId={id} />
         </TabsContent>
       </Tabs>
 

@@ -5,11 +5,12 @@ import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { AlertTriangle, Archive, ArrowLeft, CheckCircle2, Copy, Database, Eye, EyeOff, KeyRound, Link2, Play, Plus, RefreshCw, RotateCw, ScrollText, Settings2, Square, Trash2, Unlink, Users, Zap } from 'lucide-react';
+import { AlertTriangle, Archive, ArrowLeft, CheckCircle2, Copy, Database, Eye, EyeOff, KeyRound, Link2, Play, Plus, RefreshCw, RotateCw, ScrollText, Settings2, Square, Terminal, Trash2, Unlink, Users, Zap } from 'lucide-react';
 import { cn, formatBytes, formatDate, formatMb, getErrorMessage, relativeTime } from '@cloud-panel/shared';
 import type { Backup, DatabaseCredential, DatabaseInstance } from '@cloud-panel/types';
 import { ApiError, backupsApi, databasesApi, projectsApi } from '@/lib/api';
 import { PageHeader, EmptyState, ErrorState, ConfirmDialog, NameConfirmDialog, CopyButton, KeyValue, StatCard } from '@/components/shared';
+import { DatabaseQueryPanel } from '@/components/database-query-panel';
 import { engineTone } from '../page';
 import { Button } from '@/components/ui/button';
 import { Badge, StatusBadge } from '@/components/ui/badge';
@@ -19,6 +20,7 @@ import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, Dia
 
 const TABS = [
   { value: 'overview', label: 'Overview', icon: Database },
+  { value: 'query', label: 'Query', icon: Terminal },
   { value: 'users', label: 'Users & credentials', icon: Users },
   { value: 'backups', label: 'Backups', icon: Archive },
   { value: 'logs', label: 'Logs', icon: ScrollText },
@@ -236,6 +238,10 @@ export default function DatabaseDetailPage() {
               ))}
             </CardContent>
           </Card>
+        </TabsContent>
+
+        <TabsContent value="query">
+          <DatabaseQueryPanel database={db} />
         </TabsContent>
 
         <TabsContent value="logs">

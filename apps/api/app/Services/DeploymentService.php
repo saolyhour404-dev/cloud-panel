@@ -372,7 +372,7 @@ class DeploymentService
     protected function runDeployment(DeploymentJob $job, bool $isRollback = false): void
     {
         $deployment = ProjectDeployment::findOrFail($job->project_deployment_id);
-        $project = Project::with(['environmentVariables', 'domains', 'node'])->findOrFail($deployment->project_id);
+        $project = Project::with(['environmentVariables', 'envGroups.variables', 'domains', 'node'])->findOrFail($deployment->project_id);
 
         if (! in_array($deployment->status, ['queued', 'preparing'], true)) {
             // A duplicate or stale queue entry for an already finished deployment:
@@ -985,6 +985,13 @@ class DeploymentService
     public function buildEnv(Project $project, string $runtime): array
     {
         $store = $project->environmentVariables->mapWithKeys(fn ($v) => [$v->key => (string) $v->value])->all();
+        $groupStore = [];
+        $groups = $project->relationLoaded('envGroups') ? $project->envGroups : $project->envGroups()->with('variables')->get();
+        foreach ($groups as $group) {
+            foreach ($group->variables as $v) {
+                $groupStore[$v->key] = (string) $v->value;
+            }
+        }
         $env = $this->databaseEnv->envFor($project);
         $config = $project->build_config ?? [];
         $port = (string) $project->port;
@@ -1009,8 +1016,8 @@ class DeploymentService
             $defaults['PYTHONUNBUFFERED'] = '1';
         }
 
-        // Precedence: generated DB defaults < runtime defaults < explicit project env.
-        return array_merge($env, $defaults, $store);
+        // Precedence: generated DB defaults < runtime defaults < shared env groups < explicit project env.
+        return array_merge($env, $defaults, $groupStore, $store);
     }
 
     protected function waitForHealthy(AgentClient $agent, string $containerName, ?string $healthPath, int $graceSeconds, callable $append, ProjectDeployment $deployment): void
@@ -1340,7 +1347,7 @@ class DeploymentService
 
     protected function runRoutingSync(DeploymentJob $job): void
     {
-        $project = Project::with(['environmentVariables', 'domains', 'node', 'activeDeployment'])->find($job->project_id);
+        $project = Project::with(['environmentVariables', 'envGroups.variables', 'domains', 'node', 'activeDeployment'])->find($job->project_id);
         if (! $project || ! $project->activeDeployment || $project->status !== 'running' || $project->desired_state !== 'running') {
             $job->update(['status' => 'completed', 'finished_at' => now(), 'error_message' => 'Project is not running; routing will apply on next deployment.']);
 

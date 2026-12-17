@@ -5,6 +5,7 @@ import type {
   ApiEnvelope,
   ApiToken,
   Backup,
+  CatalogApp,
   CloudflareAccount,
   CloudflareZone,
   Container,
@@ -12,14 +13,20 @@ import type {
   DatabaseCredential,
   DatabaseEngine,
   DatabaseInstance,
+  DatabaseQueryResult,
+  DeployHookInfo,
   Deployment,
   DnsRecord,
   Domain,
   DomainType,
+  EnvGroup,
+  EnvGroupVariable,
   EnvironmentVariable,
   FileEntry,
   GameServer,
   GameTemplate,
+  MinecraftPlayers,
+  MinecraftProperties,
   ModpackInstall,
   ModrinthContext,
   ModrinthInstalledResponse,
@@ -34,11 +41,15 @@ import type {
   Paginated,
   Project,
   RuntimeTemplate,
+  ScheduledTask,
+  ScheduledTaskRun,
   ServerSettings,
   SessionInfo,
   SslCertificate,
   LiveSslCheck,
   TerminalTicket,
+  UptimeCheck,
+  UptimeMonitor,
   User,
 } from '@cloud-panel/types';
 
@@ -565,6 +576,74 @@ export const infrastructureApi = {
   sshKeys: () => apiFetch<ApiEnvelope<Array<Record<string, unknown>>>>('/api/infrastructure/ssh-keys').then((r) => r.data),
   createSshKey: (payload: Record<string, unknown>) => apiFetch<ApiEnvelope<Record<string, unknown>>>('/api/infrastructure/ssh-keys', { method: 'POST', body: payload }).then((r) => r.data),
   deleteSshKey: (id: string) => apiFetch(`/api/infrastructure/ssh-keys/${id}`, { method: 'DELETE' }),
+};
+
+// ---- Deploy Hooks / Shared Env Groups / App Catalog / Uptime / Cron / DB Query / MC Tools ----
+
+export const deployHookApi = {
+  get: (projectId: string) => apiFetch<ApiEnvelope<DeployHookInfo>>(`/api/projects/${projectId}/deploy-hook`).then((r) => r.data),
+  rotate: (projectId: string) => apiFetch<{ data: DeployHookInfo; message: string }>(`/api/projects/${projectId}/deploy-hook/rotate`, { method: 'POST' }),
+  disable: (projectId: string) => apiFetch<{ data: DeployHookInfo; message: string }>(`/api/projects/${projectId}/deploy-hook`, { method: 'DELETE' }),
+};
+
+export const envGroupsApi = {
+  list: () => apiFetch<ApiEnvelope<EnvGroup[]>>('/api/env-groups').then((r) => r.data),
+  create: (payload: { name: string; description?: string }) => apiFetch<ApiEnvelope<EnvGroup>>('/api/env-groups', { method: 'POST', body: payload }).then((r) => r.data),
+  update: (id: string, payload: { name?: string; description?: string }) => apiFetch<ApiEnvelope<EnvGroup>>(`/api/env-groups/${id}`, { method: 'PATCH', body: payload }).then((r) => r.data),
+  remove: (id: string) => apiFetch(`/api/env-groups/${id}`, { method: 'DELETE' }),
+  saveVariable: (groupId: string, payload: { key: string; value: string; is_secret?: boolean; build_time?: boolean }) =>
+    apiFetch<ApiEnvelope<EnvGroupVariable>>(`/api/env-groups/${groupId}/variables`, { method: 'POST', body: payload }).then((r) => r.data),
+  removeVariable: (groupId: string, variableId: string) => apiFetch(`/api/env-groups/${groupId}/variables/${variableId}`, { method: 'DELETE' }),
+  projectGroups: (projectId: string) => apiFetch<ApiEnvelope<EnvGroup[]>>(`/api/projects/${projectId}/env-groups`).then((r) => r.data),
+  syncProject: (projectId: string, envGroupIds: string[]) =>
+    apiFetch<ApiEnvelope<EnvGroup[]>>(`/api/projects/${projectId}/env-groups`, { method: 'PUT', body: { env_group_ids: envGroupIds } }).then((r) => r.data),
+};
+
+export const catalogApi = {
+  list: () => apiFetch<ApiEnvelope<CatalogApp[]>>('/api/catalog').then((r) => r.data),
+  deploy: (appId: string, payload: { name?: string; node_id?: string; domain?: string; memory_limit_mb?: number; cpu_limit?: number }) =>
+    apiFetch<{ data: { project: Project; deployment_id: string }; message: string }>(`/api/catalog/${appId}/deploy`, { method: 'POST', body: payload }),
+};
+
+export const uptimeApi = {
+  list: () => apiFetch<ApiEnvelope<UptimeMonitor[]>>('/api/uptime-monitors').then((r) => r.data),
+  create: (payload: { name: string; url: string; method?: 'GET' | 'HEAD' | 'POST'; interval_seconds?: number; timeout_seconds?: number; expected_status?: number; keyword?: string | null; enabled?: boolean; project_id?: string | null }) =>
+    apiFetch<ApiEnvelope<UptimeMonitor>>('/api/uptime-monitors', { method: 'POST', body: payload }).then((r) => r.data),
+  update: (id: string, payload: Partial<UptimeMonitor>) =>
+    apiFetch<ApiEnvelope<UptimeMonitor>>(`/api/uptime-monitors/${id}`, { method: 'PATCH', body: payload }).then((r) => r.data),
+  checkNow: (id: string) =>
+    apiFetch<ApiEnvelope<{ monitor: UptimeMonitor; check: UptimeCheck }>>(`/api/uptime-monitors/${id}/check`, { method: 'POST' }).then((r) => r.data),
+  remove: (id: string) => apiFetch(`/api/uptime-monitors/${id}`, { method: 'DELETE' }),
+};
+
+export const scheduledTasksApi = {
+  list: (params: { target_type?: 'project' | 'game_server'; target_id?: string } = {}) => {
+    const q = new URLSearchParams();
+    if (params.target_type) q.set('target_type', params.target_type);
+    if (params.target_id) q.set('target_id', params.target_id);
+    return apiFetch<ApiEnvelope<ScheduledTask[]>>(`/api/scheduled-tasks?${q.toString()}`).then((r) => r.data);
+  },
+  create: (payload: { name: string; target_type: 'project' | 'game_server'; target_id: string; command: string; cron_expression: string; enabled?: boolean; timeout_seconds?: number }) =>
+    apiFetch<ApiEnvelope<ScheduledTask>>('/api/scheduled-tasks', { method: 'POST', body: payload }).then((r) => r.data),
+  update: (id: string, payload: Partial<ScheduledTask>) =>
+    apiFetch<ApiEnvelope<ScheduledTask>>(`/api/scheduled-tasks/${id}`, { method: 'PATCH', body: payload }).then((r) => r.data),
+  runNow: (id: string) =>
+    apiFetch<ApiEnvelope<{ task: ScheduledTask; run: ScheduledTaskRun }>>(`/api/scheduled-tasks/${id}/run`, { method: 'POST' }).then((r) => r.data),
+  remove: (id: string) => apiFetch(`/api/scheduled-tasks/${id}`, { method: 'DELETE' }),
+};
+
+export const databaseQueryApi = {
+  execute: (databaseId: string, payload: { query: string; database_name?: string }) =>
+    apiFetch<ApiEnvelope<DatabaseQueryResult>>(`/api/databases/${databaseId}/query`, { method: 'POST', body: payload }).then((r) => r.data),
+};
+
+export const minecraftToolsApi = {
+  properties: (serverId: string) => apiFetch<ApiEnvelope<MinecraftProperties>>(`/api/game-servers/${serverId}/properties`).then((r) => r.data),
+  saveProperties: (serverId: string, properties: Record<string, string | boolean>) =>
+    apiFetch<{ data: { saved: boolean }; message: string }>(`/api/game-servers/${serverId}/properties`, { method: 'PUT', body: { properties } }),
+  players: (serverId: string) => apiFetch<ApiEnvelope<MinecraftPlayers>>(`/api/game-servers/${serverId}/players`).then((r) => r.data),
+  playerAction: (serverId: string, payload: { action: 'kick' | 'ban' | 'pardon' | 'op' | 'deop' | 'whitelist_add' | 'whitelist_remove'; player: string; reason?: string }) =>
+    apiFetch<{ data: { output: string }; message: string }>(`/api/game-servers/${serverId}/players/action`, { method: 'POST', body: payload }),
 };
 
 export type { DatabaseEngine, DomainType };

@@ -17,7 +17,7 @@ class Project extends Model
         'repo_url', 'repo_branch', 'image', 'source_token', 'registry_password', 'source_archive_path', 'build_config', 'start_command',
         'working_directory', 'port', 'host_port', 'expose_host_port', 'health_path', 'health_check_grace_seconds', 'cpu_limit',
         'memory_limit_mb', 'storage_limit_mb', 'status', 'desired_state', 'node_id', 'active_deployment_id',
-        'compose_service', 'compose_directory', 'auto_deploy', 'auto_domain', 'webhook_secret', 'backup_schedule',
+        'compose_service', 'compose_directory', 'auto_deploy', 'auto_domain', 'webhook_secret', 'deploy_hook_token', 'backup_schedule',
         'backup_retention_days', 'detected_meta', 'addons',
         'sftp_username', 'sftp_password', 'sftp_port', 'sftp_container_name',
     ];
@@ -27,7 +27,7 @@ class Project extends Model
         'auto_domain' => true,
     ];
 
-    protected $hidden = ['source_token', 'webhook_secret', 'registry_password', 'compose_directory', 'sftp_password'];
+    protected $hidden = ['source_token', 'webhook_secret', 'deploy_hook_token', 'registry_password', 'compose_directory', 'sftp_password'];
 
     protected function casts(): array
     {
@@ -105,9 +105,15 @@ class Project extends Model
             ->withTimestamps();
     }
 
+    public function envGroups(): BelongsToMany
+    {
+        return $this->belongsToMany(EnvGroup::class, 'env_group_project')->withTimestamps();
+    }
+
     public function toArray(): array
     {
         $array = parent::toArray();
+        $array['has_deploy_hook'] = ! empty($this->deploy_hook_token);
         // Always serialise these maps as JSON objects (never empty arrays) for the TypeScript clients.
         if (array_key_exists('build_config', $array) && ($array['build_config'] === [] || $array['build_config'] === null)) {
             $array['build_config'] = new \stdClass();

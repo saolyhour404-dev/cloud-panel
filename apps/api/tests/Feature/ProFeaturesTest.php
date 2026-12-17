@@ -175,10 +175,34 @@ ENV;
         try {
             $project = $this->project();
             $rendered = app(RuntimeService::class)->render($project, 'laravel', $tmp, []);
-            $this->assertStringContainsString('FROM node:22-alpine AS assets', $rendered['dockerfile']);
-            $this->assertStringContainsString('COPY --from=assets /assets/public/build ./public/build', $rendered['dockerfile']);
-            $this->assertStringContainsString('RUN_OPTIMIZE', (string) file_get_contents($tmp.'/.cloud-panel/start-app.sh'));
-            $this->assertStringContainsString('RUN_STORAGE_LINK', (string) file_get_contents($tmp.'/.cloud-panel/start-app.sh'));
+            $dockerfile = $rendered['dockerfile'];
+            $this->assertStringContainsString('FROM node:22-alpine AS assets', $dockerfile);
+            $this->assertStringContainsString('COPY --from=assets /assets/public/build ./public/build', $dockerfile);
+
+            $vendorPos = strpos($dockerfile, 'FROM composer:2 AS vendor');
+            $assetsPos = strpos($dockerfile, 'FROM node:22-alpine AS assets');
+            $phpPos = strpos($dockerfile, 'FROM php:');
+            $this->assertNotFalse($vendorPos);
+            $this->assertNotFalse($assetsPos);
+            $this->assertNotFalse($phpPos);
+            $this->assertLessThan($assetsPos, $vendorPos, 'Composer vendor stage must precede the Node assets stage');
+            $this->assertLessThan($phpPos, $assetsPos, 'Node assets stage must precede the PHP runtime stage');
+
+            $assetsSection = substr($dockerfile, $assetsPos, $phpPos - $assetsPos);
+            $this->assertStringContainsString('COPY --from=vendor /app/vendor ./vendor', $assetsSection);
+            $this->assertStringNotContainsString('COPY --from=assets', $assetsSection);
+            $this->assertLessThan(
+                strpos($assetsSection, 'npm run build'),
+                strpos($assetsSection, 'COPY --from=vendor /app/vendor ./vendor'),
+                'vendor/ must be copied into the assets stage before running Vite/Tailwind build'
+            );
+            $this->assertSame(1, substr_count($dockerfile, 'COPY --from=assets /assets/public/build ./public/build'));
+
+            $startScript = (string) file_get_contents($tmp.'/.cloud-panel/start-app.sh');
+            $this->assertStringContainsString('RUN_OPTIMIZE', $startScript);
+            $this->assertStringContainsString('RUN_STORAGE_LINK', $startScript);
+            $this->assertStringContainsString('rm -f bootstrap/cache/*.php public/hot', $startScript);
+            $this->assertStringContainsString('php artisan package:discover', $startScript);
         } finally {
             \Illuminate\Support\Facades\File::deleteDirectory($tmp);
         }

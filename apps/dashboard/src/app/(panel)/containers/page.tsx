@@ -103,6 +103,8 @@ export default function ContainersPage() {
           <DialogBody className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#07080d] p-0">
             <AutoScrollLogBox
               watchValue={logsQuery.data?.logs || ''}
+              rawText={logsQuery.data?.available ? (logsQuery.data.logs || '') : undefined}
+              downloadName={`${logContainer?.name || 'container'}-logs.txt`}
               autoScroll={logAutoScroll}
               onAutoScrollChange={setLogAutoScroll}
               scrollClassName="p-5 font-mono text-[12.5px] leading-relaxed text-slate-300"

@@ -1,22 +1,29 @@
 <?php
 
 use App\Http\Controllers\Api\AddonController;
+use App\Http\Controllers\Api\AppCatalogController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\BackupController;
 use App\Http\Controllers\Api\CloudflareController;
 use App\Http\Controllers\Api\ContainerController;
 use App\Http\Controllers\Api\DatabaseController;
+use App\Http\Controllers\Api\DatabaseQueryController;
+use App\Http\Controllers\Api\DeployHookController;
 use App\Http\Controllers\Api\DomainController;
+use App\Http\Controllers\Api\EnvGroupController;
 use App\Http\Controllers\Api\FileController;
 use App\Http\Controllers\Api\GameServerController;
 use App\Http\Controllers\Api\InfrastructureController;
+use App\Http\Controllers\Api\MinecraftToolsController;
 use App\Http\Controllers\Api\ModrinthController;
 use App\Http\Controllers\Api\NodeController;
 use App\Http\Controllers\Api\OverviewController;
 use App\Http\Controllers\Api\ProjectController;
+use App\Http\Controllers\Api\ScheduledTaskController;
 use App\Http\Controllers\Api\SettingsController;
 use App\Http\Controllers\Api\TemplateController;
 use App\Http\Controllers\Api\TerminalController;
+use App\Http\Controllers\Api\UptimeMonitorController;
 use App\Http\Controllers\Api\WebhookController;
 use Illuminate\Support\Facades\Route;
 
@@ -33,6 +40,7 @@ Route::get('/health', fn () => response()->json(['data' => [
 ]]));
 
 Route::post('/webhooks/github/{project}', [WebhookController::class, 'github'])->middleware('throttle:60,1');
+Route::post('/webhooks/deploy/{token}', [WebhookController::class, 'deployHook'])->where('token', '[A-Za-z0-9]{32,80}')->middleware('throttle:60,1');
 Route::get('/nodes/install.sh', [NodeController::class, 'installScript']);
 Route::get('/nodes/join/{token}', [NodeController::class, 'joinScript'])->where('token', '[A-Za-z0-9]{32,128}')->middleware('throttle:30,1');
 Route::get('/nodes/agent-bundle.tar.gz', [NodeController::class, 'agentBundle'])->middleware('throttle:30,1');
@@ -106,6 +114,37 @@ Route::middleware(['auth:sanctum', 'admin'])->group(function () {
     Route::get('/projects/{project}/environment/export', [ProjectController::class, 'exportEnvironmentVariables']);
     Route::patch('/projects/{project}/environment/{variable}', [ProjectController::class, 'updateEnvironmentVariable']);
     Route::delete('/projects/{project}/environment/{variable}', [ProjectController::class, 'destroyEnvironmentVariable']);
+    Route::get('/projects/{project}/deploy-hook', [DeployHookController::class, 'show']);
+    Route::post('/projects/{project}/deploy-hook/rotate', [DeployHookController::class, 'rotate']);
+    Route::delete('/projects/{project}/deploy-hook', [DeployHookController::class, 'destroy']);
+    Route::get('/projects/{project}/env-groups', [EnvGroupController::class, 'projectGroups']);
+    Route::put('/projects/{project}/env-groups', [EnvGroupController::class, 'syncProject']);
+
+    // Shared environment groups
+    Route::get('/env-groups', [EnvGroupController::class, 'index']);
+    Route::post('/env-groups', [EnvGroupController::class, 'store']);
+    Route::patch('/env-groups/{envGroup}', [EnvGroupController::class, 'update']);
+    Route::delete('/env-groups/{envGroup}', [EnvGroupController::class, 'destroy']);
+    Route::post('/env-groups/{envGroup}/variables', [EnvGroupController::class, 'storeVariable']);
+    Route::delete('/env-groups/{envGroup}/variables/{variable}', [EnvGroupController::class, 'destroyVariable']);
+
+    // One-click self-hosted app catalog
+    Route::get('/catalog', [AppCatalogController::class, 'index']);
+    Route::post('/catalog/{appId}/deploy', [AppCatalogController::class, 'deploy']);
+
+    // Uptime & endpoint monitors
+    Route::get('/uptime-monitors', [UptimeMonitorController::class, 'index']);
+    Route::post('/uptime-monitors', [UptimeMonitorController::class, 'store']);
+    Route::patch('/uptime-monitors/{uptimeMonitor}', [UptimeMonitorController::class, 'update']);
+    Route::post('/uptime-monitors/{uptimeMonitor}/check', [UptimeMonitorController::class, 'checkNow']);
+    Route::delete('/uptime-monitors/{uptimeMonitor}', [UptimeMonitorController::class, 'destroy']);
+
+    // Per-project & game server scheduled tasks (cron jobs)
+    Route::get('/scheduled-tasks', [ScheduledTaskController::class, 'index']);
+    Route::post('/scheduled-tasks', [ScheduledTaskController::class, 'store']);
+    Route::patch('/scheduled-tasks/{scheduledTask}', [ScheduledTaskController::class, 'update']);
+    Route::post('/scheduled-tasks/{scheduledTask}/run', [ScheduledTaskController::class, 'runNow']);
+    Route::delete('/scheduled-tasks/{scheduledTask}', [ScheduledTaskController::class, 'destroy']);
 
     // Project file manager
     Route::prefix('/projects/{project}/files')->group(function () {
@@ -190,6 +229,7 @@ Route::middleware(['auth:sanctum', 'admin'])->group(function () {
     Route::post('/databases/{database}/credentials', [DatabaseController::class, 'storeCredential']);
     Route::post('/databases/{database}/credentials/{credential}/reveal', [DatabaseController::class, 'revealCredential']);
     Route::delete('/databases/{database}/credentials/{credential}', [DatabaseController::class, 'destroyCredential']);
+    Route::post('/databases/{database}/query', [DatabaseQueryController::class, 'execute']);
     Route::post('/databases/{database}/{action}', [DatabaseController::class, 'action'])->where('action', 'start|stop|restart');
 
     // Game templates & servers
@@ -206,6 +246,10 @@ Route::middleware(['auth:sanctum', 'admin'])->group(function () {
     Route::post('/game-servers/{gameServer}/command', [GameServerController::class, 'command']);
     Route::post('/game-servers/{gameServer}/sftp/reveal', [GameServerController::class, 'revealSftp']);
     Route::get('/game-servers/{gameServer}/logs', [GameServerController::class, 'logs']);
+    Route::get('/game-servers/{gameServer}/properties', [MinecraftToolsController::class, 'properties']);
+    Route::put('/game-servers/{gameServer}/properties', [MinecraftToolsController::class, 'updateProperties']);
+    Route::get('/game-servers/{gameServer}/players', [MinecraftToolsController::class, 'players']);
+    Route::post('/game-servers/{gameServer}/players/action', [MinecraftToolsController::class, 'playerAction']);
     Route::post('/game-servers/{gameServer}/{action}', [GameServerController::class, 'action'])->where('action', 'start|stop|restart|kill');
 
     // Modrinth (Minecraft plugins, mods & modpacks)

@@ -21,6 +21,8 @@ import { ConnectDomainDialog, EditDomainDialog, SslCertificateDialog, type Domai
 import { PageHeader, EmptyState, ErrorState, RuntimeMark, StatCard, KeyValue, CopyButton, ConfirmDialog, NameConfirmDialog, CodeBlock } from '@/components/shared';
 import { FileManager } from '@/components/file-manager';
 import { AutoScrollLogBox } from '@/components/log-viewer';
+import { DeployHookCard, ProjectEnvGroupsCard } from '@/components/project-extras';
+import { ScheduledTasksPanel } from '@/components/scheduled-tasks-panel';
 import { TerminalPane } from '@/components/terminal-pane';
 import { Button } from '@/components/ui/button';
 import { Badge, StatusBadge } from '@/components/ui/badge';
@@ -34,6 +36,7 @@ const TABS = [
   { value: 'logs', label: 'Logs', icon: ScrollText },
   { value: 'environment', label: 'Environment', icon: KeyRound },
   { value: 'files', label: 'Files', icon: FolderKanban },
+  { value: 'cron', label: 'Cron Jobs', icon: Clock },
   { value: 'terminal', label: 'Terminal', icon: SquareTerminal },
   { value: 'settings', label: 'Settings', icon: Settings2 },
 ];
@@ -671,6 +674,8 @@ export default function ProjectDetailPage() {
             </div>
             <AutoScrollLogBox
               watchValue={logsQuery.data?.logs || ''}
+              rawText={logsQuery.data?.available ? (logsQuery.data.logs || '') : undefined}
+              downloadName={`${project.slug}-logs.txt`}
               autoScroll={logsAutoScroll}
               onAutoScrollChange={setLogsAutoScroll}
               className="h-[540px]"
@@ -685,6 +690,7 @@ export default function ProjectDetailPage() {
 
         {/* Environment */}
         <TabsContent value="environment" className="space-y-4">
+          <ProjectEnvGroupsCard projectId={id} />
           <Card className="overflow-hidden">
             <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0">
               <div><CardTitle>Environment variables</CardTitle><CardDescription>Encrypted at rest. Paste a full <code className="font-mono">.env</code> file or edit individual keys. Redeploy after changes.</CardDescription></div>
@@ -811,8 +817,14 @@ export default function ProjectDetailPage() {
           )}
         </TabsContent>
 
+        {/* Cron Jobs */}
+        <TabsContent value="cron" className="space-y-4">
+          <ScheduledTasksPanel targetType="project" targetId={id} />
+        </TabsContent>
+
         {/* Settings */}
-        <TabsContent value="settings">
+        <TabsContent value="settings" className="space-y-4">
+          <DeployHookCard projectId={id} />
           <ProjectSettings project={p} nodes={nodesQuery.data ?? []} addonCatalog={addonCatalog} addonsLoading={addonsQuery.isLoading} onSaved={refreshProject} onDelete={() => { setDeleteVolume(false); setDeleteForce(false); setDeleteOpen(true); }} />
         </TabsContent>
       </Tabs>
@@ -838,6 +850,8 @@ export default function ProjectDetailPage() {
               return (
                 <AutoScrollLogBox
                   watchValue={displayedLog}
+                  rawText={fullLog}
+                  downloadName={`${project.slug}-deploy-${deploymentDetailQuery.data.number}.txt`}
                   autoScroll={buildLogAutoScroll}
                   onAutoScrollChange={setBuildLogAutoScroll}
                   scrollClassName="p-5 font-mono text-[12.5px] leading-relaxed text-slate-300"

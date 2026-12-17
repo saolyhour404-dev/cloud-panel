@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { QRCodeSVG } from 'qrcode.react';
 import {
-  Activity, Bell, CheckCircle2, Code2, Copy, Cpu, ExternalLink, Gamepad2, KeyRound, Lock, MonitorSmartphone, Plus, RefreshCw,
+  Activity, Bell, CheckCircle2, Code2, Copy, Cpu, ExternalLink, Gamepad2, KeyRound, Layers, Lock, MonitorSmartphone, Plus, RefreshCw,
   Save, Server, Settings2, ShieldCheck, Smartphone, Trash2, Webhook,
 } from 'lucide-react';
 import { cn, DEPLOYMENT_STATUS_LABELS, formatDate, getErrorMessage, relativeTime } from '@cloud-panel/shared';
@@ -13,6 +13,7 @@ import type { ApiToken, GameTemplate, RuntimeTemplate, ServerSettings, SessionIn
 import { ApiError, authApi, settingsApi, templatesApi, tokensApi, type MeResponse } from '@/lib/api';
 import { useAuth } from '@/components/providers';
 import { PageHeader, EmptyState, ErrorState, CopyButton, ConfirmDialog, CodeBlock, RuntimeMark } from '@/components/shared';
+import { SharedEnvGroupsPanel } from '@/components/project-extras';
 import { Button } from '@/components/ui/button';
 import { Badge, StatusBadge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -23,6 +24,7 @@ const TABS = [
   { value: 'general', label: 'General', icon: Settings2 },
   { value: 'alerts', label: 'Alerts & notifications', icon: Bell },
   { value: 'templates', label: 'Templates', icon: Code2 },
+  { value: 'env-groups', label: 'Env groups', icon: Layers },
   { value: 'tokens', label: 'API tokens', icon: KeyRound },
   { value: 'security', label: 'Security', icon: ShieldCheck },
   { value: 'system', label: 'System', icon: Server },
@@ -39,6 +41,7 @@ export default function SettingsPage() {
         <TabsContent value="general"><GeneralSettings onSaved={() => void refresh()} /></TabsContent>
         <TabsContent value="alerts"><AlertSettings onSaved={() => void refresh()} /></TabsContent>
         <TabsContent value="templates"><TemplatesSettings /></TabsContent>
+        <TabsContent value="env-groups"><SharedEnvGroupsPanel /></TabsContent>
         <TabsContent value="tokens"><TokensSettings /></TabsContent>
         <TabsContent value="security"><SecuritySettings onChanged={() => void refresh()} /></TabsContent>
         <TabsContent value="system"><SystemInfo /></TabsContent>

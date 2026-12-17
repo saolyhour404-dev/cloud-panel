@@ -2,9 +2,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
+import tls from 'node:tls';
+import tar from 'tar-stream';
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config.js';
-import { DockerService } from '../src/docker.js';
+import { DockerService, parseAcmeCertificate } from '../src/docker.js';
 
 describe('DockerService.buildImage', () => {
   it('caps Docker build CPU so deployments cannot saturate every host core', async () => {
@@ -112,5 +114,51 @@ describe('DockerService.syncTraefikDynamicConfig', () => {
     } finally {
       fs.rmSync(dynamicDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('DockerService.traefikCertificates', () => {
+  it('decodes Traefik acme.json base64-encoded PEM chains without failing', async () => {
+    const samplePemChain = `${tls.rootCertificates[0]}\n${tls.rootCertificates[1]}`;
+    const traefikBase64Pem = Buffer.from(samplePemChain, 'utf8').toString('base64');
+
+    const parsed = parseAcmeCertificate(traefikBase64Pem);
+    expect(parsed.subject).toBeTruthy();
+    expect(new Date(parsed.validTo).getTime()).toBeGreaterThan(0);
+
+    const acmeJson = JSON.stringify({
+      letsencrypt: {
+        Certificates: [
+          {
+            domain: { main: 'shop.demo-panel.com', sans: ['www.demo-panel.com'] },
+            certificate: traefikBase64Pem,
+          },
+        ],
+      },
+    });
+
+    const pack = tar.pack();
+    pack.entry({ name: 'acme.json' }, acmeJson);
+    pack.finalize();
+
+    const docker = {
+      getContainer: () => ({
+        inspect: async () => ({ Id: 'traefik-1', State: { Running: true } }),
+        getArchive: async () => pack,
+      }),
+    };
+    const service = new DockerService(loadConfig({ token: 'x'.repeat(32) }));
+    (service as unknown as { docker: unknown }).docker = docker;
+
+    const result = await service.traefikCertificates();
+    expect(result.warning).toBeUndefined();
+    expect(result.certificates).toHaveLength(1);
+    expect(result.certificates[0]).toMatchObject({
+      resolver: 'letsencrypt',
+      main: 'shop.demo-panel.com',
+      domains: expect.arrayContaining(['shop.demo-panel.com', 'www.demo-panel.com']),
+    });
+    expect(result.certificates[0].error).toBeUndefined();
+    expect(typeof result.certificates[0].valid_to).toBe('string');
   });
 });

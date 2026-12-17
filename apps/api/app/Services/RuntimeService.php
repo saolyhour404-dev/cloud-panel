@@ -1281,21 +1281,38 @@ class RuntimeService
                     'yarn' => 'npm install -g yarn && (yarn install --frozen-lockfile || yarn install)',
                     default => is_file($workspace.'/package-lock.json') ? '(npm ci || npm install)' : 'npm install',
                 };
+                $hasVendorStage = (bool) preg_match('/^FROM\s+[^\r\n]+\bAS\s+vendor\b/mi', $dockerfile, $vendorMatch, PREG_OFFSET_CAPTURE);
+                $vendorCopyLine = $hasVendorStage ? "\nCOPY --from=vendor /app/vendor ./vendor" : '';
                 $assetsStage = <<<DOCKER
 FROM node:22-alpine AS assets
 WORKDIR /assets
 COPY package*.json pnpm-lock.yaml* yarn.lock* .npmrc* ./
 RUN {$assetInstall}
-COPY . .
+COPY . .{$vendorCopyLine}
 RUN {$assetPm} run build && mkdir -p /assets/public/build
-
 DOCKER;
-                $dockerfile = $assetsStage.$dockerfile;
+                // Copy built assets into the PHP runtime stage BEFORE inserting the assets stage
+                // so the replacement only targets the runtime stage and not the assets stage itself.
                 $dockerfile = str_replace(
                     'COPY --from=vendor /app/vendor ./vendor',
                     "COPY --from=vendor /app/vendor ./vendor\nCOPY --from=assets /assets/public/build ./public/build",
                     $dockerfile,
                 );
+                // Place the assets stage after the Composer vendor stage (before the PHP runtime stage)
+                // so Vite/Tailwind/Filament builds can resolve imports from ./vendor.
+                $inserted = false;
+                if ($hasVendorStage) {
+                    $afterVendor = $vendorMatch[0][1] + strlen($vendorMatch[0][0]);
+                    if (preg_match('/\r?\nFROM\s+/i', $dockerfile, $nextFrom, PREG_OFFSET_CAPTURE, $afterVendor)) {
+                        $before = rtrim(substr($dockerfile, 0, $nextFrom[0][1]));
+                        $after = ltrim(substr($dockerfile, $nextFrom[0][1]));
+                        $dockerfile = $before."\n\n".$assetsStage."\n\n".$after;
+                        $inserted = true;
+                    }
+                }
+                if (! $inserted) {
+                    $dockerfile = $assetsStage."\n\n".$dockerfile;
+                }
             }
         }
         if ($addonIds !== []) {
@@ -1619,7 +1636,10 @@ NGINX;
 set -eu
 cd /var/www/html
 
+mkdir -p storage/framework/cache storage/framework/sessions storage/framework/views storage/logs bootstrap/cache 2>/dev/null || true
+
 if [ -f artisan ]; then
+  rm -f bootstrap/cache/*.php public/hot 2>/dev/null || true
   if [ "${AUTO_APP_KEY:-true}" = "true" ] && [ -z "${APP_KEY:-}" ]; then
     if [ ! -f .env ] || ! grep -q '^APP_KEY=base64:' .env 2>/dev/null; then
       GENERATED_KEY=$(php artisan key:generate --show 2>/dev/null || true)
@@ -1628,6 +1648,7 @@ if [ -f artisan ]; then
       fi
     fi
   fi
+  php artisan package:discover --ansi >/dev/null 2>&1 || true
   if [ "${RUN_STORAGE_LINK:-false}" = "true" ]; then
     php artisan storage:link 2>/dev/null || true
   fi
@@ -1645,7 +1666,6 @@ if [ -f artisan ]; then
   fi
 fi
 
-mkdir -p storage/framework/cache storage/framework/sessions storage/framework/views storage/logs bootstrap/cache 2>/dev/null || true
 chown -R www-data:www-data storage bootstrap/cache 2>/dev/null || true
 
 php-fpm -D

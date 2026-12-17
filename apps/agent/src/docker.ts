@@ -887,13 +887,13 @@ export class DockerService {
     }
 
     const certificates: Array<Record<string, unknown>> = [];
+    let parseErrors = 0;
     for (const [resolver, value] of Object.entries(parsed || {})) {
       const certs = (value as { Certificates?: Array<{ domain?: { main?: string; sans?: string[] }; certificate?: string }> })?.Certificates || [];
       for (const cert of certs) {
         if (!cert.certificate) continue;
         try {
-          const pem = `-----BEGIN CERTIFICATE-----\n${cert.certificate.match(/.{1,64}/g)?.join('\n') || cert.certificate}\n-----END CERTIFICATE-----\n`;
-          const x509 = new X509Certificate(pem);
+          const x509 = parseAcmeCertificate(cert.certificate);
           const san = String(x509.subjectAltName || '')
             .split(',')
             .map((s) => s.trim().replace(/^DNS:/, ''))
@@ -909,9 +909,13 @@ export class DockerService {
             serial_number: x509.serialNumber,
           });
         } catch (error) {
+          parseErrors++;
           certificates.push({ resolver, main: cert.domain?.main || '', domains: cert.domain?.sans || [], error: errorMessage(error) });
         }
       }
+    }
+    if (parseErrors > 0) {
+      return { certificates, warning: `Failed to parse ${parseErrors} certificate(s) from Traefik ACME storage` };
     }
     return { certificates };
   }
@@ -1115,3 +1119,26 @@ type DockerStats = {
   networks?: Record<string, { rx_bytes?: number; tx_bytes?: number }>;
   pids_stats?: { current?: number };
 };
+
+const PEM_CERT_BLOCK_RE = /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/;
+
+/**
+ * Parse a certificate entry from Traefik's acme.json.
+ * Traefik stores `certificate` as base64-encoded PEM (often a full chain of
+ * leaf + intermediate certificates), though raw PEM or base64 DER are also
+ * handled as fallbacks.
+ */
+export function parseAcmeCertificate(raw: string): X509Certificate {
+  const trimmed = raw.trim();
+  const directPem = trimmed.match(PEM_CERT_BLOCK_RE);
+  if (directPem) {
+    return new X509Certificate(directPem[0]);
+  }
+  const decoded = Buffer.from(trimmed.replace(/\s+/g, ''), 'base64');
+  const decodedText = decoded.toString('utf8');
+  const decodedPem = decodedText.match(PEM_CERT_BLOCK_RE);
+  if (decodedPem) {
+    return new X509Certificate(decodedPem[0]);
+  }
+  return new X509Certificate(decoded);
+}

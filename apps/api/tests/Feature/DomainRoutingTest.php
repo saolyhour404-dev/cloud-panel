@@ -636,4 +636,52 @@ NGINX,
             \Illuminate\Support\Facades\File::deleteDirectory($tmp);
         }
     }
+
+    public function test_sync_certificates_preserves_issuing_status_and_does_not_downgrade_on_parse_error(): void
+    {
+        $node = Node::create([
+            'name' => 'cert-node', 'agent_url' => 'http://127.0.0.1:9090', 'agent_token' => str_repeat('d', 48),
+            'status' => 'online', 'roles' => ['web'], 'labels' => [], 'last_heartbeat_at' => now(),
+        ]);
+        Http::fake([
+            '*/v1/traefik/certificates' => Http::response(['data' => [
+                'certificates' => [[
+                    'resolver' => 'letsencrypt',
+                    'main' => 'active.demo-panel.com',
+                    'domains' => ['active.demo-panel.com'],
+                    'error' => 'asn1 parse error',
+                ]],
+            ]]),
+        ]);
+
+        $project = $this->project();
+        $project->update(['node_id' => $node->id]);
+
+        $activeDomain = Domain::create([
+            'project_id' => $project->id, 'host' => 'active.demo-panel.com', 'type' => 'custom', 'target_port' => 3000,
+            'ssl_enabled' => true, 'redirect_https' => true, 'status' => 'active', 'dns_mode' => 'manual',
+            'verified_at' => now(), 'verification_token' => 'tok1',
+        ]);
+        SslCertificate::create([
+            'domain_id' => $activeDomain->id, 'project_id' => $project->id, 'primary_domain' => $activeDomain->host,
+            'domains' => [$activeDomain->host], 'issuer' => "Let's Encrypt", 'status' => 'active',
+            'issued_at' => now()->subDays(5), 'expires_at' => now()->addDays(60), 'renewal_status' => 'idle',
+        ]);
+
+        $issuingDomain = Domain::create([
+            'project_id' => $project->id, 'host' => 'new.demo-panel.com', 'type' => 'custom', 'target_port' => 3000,
+            'ssl_enabled' => true, 'redirect_https' => true, 'status' => 'active', 'dns_mode' => 'manual',
+            'verified_at' => now(), 'verification_token' => 'tok2',
+        ]);
+        SslCertificate::create([
+            'domain_id' => $issuingDomain->id, 'project_id' => $project->id, 'primary_domain' => $issuingDomain->host,
+            'domains' => [$issuingDomain->host], 'status' => 'issuing', 'renewal_status' => 'renewing',
+        ]);
+
+        $summary = app(DomainService::class)->syncCertificates();
+
+        $this->assertNotEmpty($summary['errors']);
+        $this->assertSame('active', $activeDomain->certificate()->firstOrFail()->status);
+        $this->assertSame('issuing', $issuingDomain->certificate()->firstOrFail()->status);
+    }
 }
