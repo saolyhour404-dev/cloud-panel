@@ -75,6 +75,8 @@ export default function ProjectDetailPage() {
   const [editDomain, setEditDomain] = React.useState<DomainWithExtra | null>(null);
   const [sslDomain, setSslDomain] = React.useState<DomainWithExtra | null>(null);
   const [terminalMode, setTerminalMode] = React.useState<'shell' | 'console'>('shell');
+  const [versionDialogOpen, setVersionDialogOpen] = React.useState(false);
+  const [selectedVersion, setSelectedVersion] = React.useState('');
 
   const projectQuery = useQuery({
     queryKey: ['project', id],
@@ -84,6 +86,7 @@ export default function ProjectDetailPage() {
   });
   const project = projectQuery.data;
   const nodesQuery = useQuery({ queryKey: ['nodes'], queryFn: nodesApi.list });
+  const templatesQuery = useQuery({ queryKey: ['runtime-templates'], queryFn: templatesApi.runtime, staleTime: 5 * 60 * 1000 });
   const addonsQuery = useQuery({ queryKey: ['addons'], queryFn: addonsApi.catalog, staleTime: 5 * 60 * 1000 });
   const addonCatalog = addonsQuery.data ?? [];
   const deploymentsQuery = useQuery({ queryKey: ['project-deployments', id], queryFn: () => projectsApi.deployments(id), enabled: Boolean(project) });
@@ -126,6 +129,32 @@ export default function ProjectDetailPage() {
       if (res.data) {
         setBuildLogAutoScroll(true);
         setOpenDeployment(res.data);
+      }
+    },
+    onError: (error) => toast.error(error instanceof ApiError ? Object.values(error.errors)[0]?.[0] || error.message : getErrorMessage(error)),
+  });
+
+  const updateVersionMutation = useMutation({
+    mutationFn: async ({ version, redeploy }: { version: string; redeploy: boolean }) => {
+      await projectsApi.update(id, { runtime_version: version || null });
+      if (redeploy) {
+        const deployment = await projectsApi.deploy(id);
+        return { redeploy: true, deployment: deployment ?? null };
+      }
+      return { redeploy: false, deployment: null };
+    },
+    onSuccess: ({ redeploy, deployment }) => {
+      setVersionDialogOpen(false);
+      refreshProject();
+      if (redeploy) {
+        toast.success('Runtime version updated & deploy queued');
+        setTab('deployments');
+        if (deployment) {
+          setBuildLogAutoScroll(true);
+          setOpenDeployment(deployment);
+        }
+      } else {
+        toast.success('Runtime version updated', { description: 'Redeploy the project to build with the new runtime version.' });
       }
     },
     onError: (error) => toast.error(error instanceof ApiError ? Object.values(error.errors)[0]?.[0] || error.message : getErrorMessage(error)),
@@ -251,6 +280,13 @@ export default function ProjectDetailPage() {
   }
 
   const p = project;
+  const effectiveRuntime = p.runtime === 'auto' ? (p.detected_meta?.runtime || '') : p.runtime;
+  const runtimeTemplate = (templatesQuery.data ?? []).find((t) => t.slug === effectiveRuntime);
+  const versionOptions = runtimeTemplate?.version_options ?? [];
+  const openVersionDialog = () => {
+    setSelectedVersion(p.runtime_version || '');
+    setVersionDialogOpen(true);
+  };
   const latest = p.latest_deployment;
   const isActive = Boolean(latest && ACTIVE_STATUSES.includes(latest.status) && p.status === 'deploying');
   const envVars: EnvironmentVariable[] = envQuery.data ?? p.environment_variables ?? [];
@@ -471,6 +507,11 @@ export default function ProjectDetailPage() {
               <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0">
                 <div><CardTitle>Runtime configuration</CardTitle><CardDescription>How this project is built, started and routed</CardDescription></div>
                 <div className="flex items-center gap-1.5">
+                  {versionOptions.length > 0 ? (
+                    <Button variant="secondary" size="sm" onClick={openVersionDialog}>
+                      <Layers className="size-3.5" /> Change version
+                    </Button>
+                  ) : null}
                   {p.deployment_method !== 'image' ? (
                     <Button variant="secondary" size="sm" loading={detectProjectMutation.isPending} onClick={() => detectProjectMutation.mutate(true)}>
                       <Sparkles className="size-3.5" /> Auto-detect startup
@@ -986,6 +1027,51 @@ export default function ProjectDetailPage() {
           toast.success('VHost updated', { description: message || 'Routing changes are being applied to the live container.' });
         }}
       />
+      <Dialog open={versionDialogOpen} onOpenChange={setVersionDialogOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Change runtime version</DialogTitle>
+            <DialogDescription>
+              Select the {runtimeTemplate?.name || effectiveRuntime} runtime version for <span className="font-medium text-foreground">{p.name}</span>. The new version is baked into the container image on the next deploy.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogBody className="space-y-4">
+            <Field
+              label="Runtime version"
+              htmlFor="quick-runtime-version"
+              hint={`Current: ${p.runtime_version || `Default (${runtimeTemplate?.default_version || 'auto'})`}`}
+            >
+              <NativeSelect
+                id="quick-runtime-version"
+                value={selectedVersion}
+                onChange={(e) => setSelectedVersion(e.target.value)}
+              >
+                <option value="">Default ({runtimeTemplate?.default_version || 'auto'})</option>
+                {versionOptions.map((v) => (
+                  <option key={v} value={v}>{v}{v === runtimeTemplate?.default_version ? ' (default)' : ''}</option>
+                ))}
+              </NativeSelect>
+            </Field>
+          </DialogBody>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setVersionDialogOpen(false)} disabled={updateVersionMutation.isPending}>Cancel</Button>
+            <Button
+              variant="secondary"
+              loading={updateVersionMutation.isPending}
+              onClick={() => updateVersionMutation.mutate({ version: selectedVersion, redeploy: false })}
+            >
+              Save only
+            </Button>
+            <Button
+              loading={updateVersionMutation.isPending}
+              onClick={() => updateVersionMutation.mutate({ version: selectedVersion, redeploy: true })}
+            >
+              <Rocket className="size-3.5" /> Save &amp; Redeploy
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <SslCertificateDialog
         domain={sslDomain}
         open={Boolean(sslDomain)}
@@ -1214,7 +1300,7 @@ function ProjectSettings({ project, nodes, addonCatalog, addonsLoading, onSaved,
   const buildInitialForm = React.useCallback(() => {
     const cfg = project.build_config || {};
     return {
-      name: project.name, description: project.description || '', port: String(project.port), host_port: project.host_port ? String(project.host_port) : '', expose_host_port: project.expose_host_port !== false, health_path: project.health_path || '',
+      name: project.name, description: project.description || '', runtime_version: project.runtime_version || '', port: String(project.port), host_port: project.host_port ? String(project.host_port) : '', expose_host_port: project.expose_host_port !== false, health_path: project.health_path || '',
       health_check_grace_seconds: String(project.health_check_grace_seconds ?? 60), cpu_limit: String(project.cpu_limit), memory_limit_mb: String(project.memory_limit_mb),
       storage_limit_mb: String(project.storage_limit_mb), start_command: project.start_command || '', working_directory: project.working_directory || '',
       node_id: project.node_id || '', backup_schedule: project.backup_schedule || '', backup_retention_days: String(project.backup_retention_days ?? 14),
@@ -1232,6 +1318,9 @@ function ProjectSettings({ project, nodes, addonCatalog, addonsLoading, onSaved,
   const [form, setForm] = React.useState(buildInitialForm);
   const [saving, setSaving] = React.useState(false);
   const addonsSupported = addonsSupportedFor(project.runtime, project.deployment_method, undefined, templatesQuery.data ?? []);
+  const effectiveRuntime = project.runtime === 'auto' ? (project.detected_meta?.runtime || '') : project.runtime;
+  const runtimeTemplate = (templatesQuery.data ?? []).find((t) => t.slug === effectiveRuntime);
+  const versionOptions = runtimeTemplate?.version_options ?? [];
   const hasBrowserAddon = form.addons.some((addonId) => addonId === 'chromium' || addonId === 'firefox');
 
   const save = async () => {
@@ -1257,6 +1346,7 @@ function ProjectSettings({ project, nodes, addonCatalog, addonsLoading, onSaved,
         build_config: buildConfig,
         addons: form.addons,
       };
+      if (versionOptions.length > 0 || project.runtime_version) payload.runtime_version = form.runtime_version || null;
       if (['github', 'gitlab', 'git', 'dockerfile', 'docker_compose'].includes(project.deployment_method)) { payload.repo_url = form.repo_url || null; payload.repo_branch = form.repo_branch || 'main'; }
       if (form.source_token) payload.source_token = form.source_token;
       if (project.deployment_method === 'image') payload.image = form.image || null;
@@ -1348,6 +1438,16 @@ function ProjectSettings({ project, nodes, addonCatalog, addonsLoading, onSaved,
         <Card>
           <CardHeader><CardTitle>Source &amp; build</CardTitle><CardDescription>{canEditSource ? 'Adjust how the image is fetched and built.' : 'Stop the project to change its source, deployment method or build commands.'}</CardDescription></CardHeader>
           <CardContent className="grid gap-4 sm:grid-cols-2">
+            {versionOptions.length > 0 ? (
+              <Field label="Runtime version" htmlFor="set-runtime-version" hint="Applied on the next deploy (e.g. switch PHP 8.5 to 8.4 for older Laravel apps).">
+                <NativeSelect id="set-runtime-version" value={form.runtime_version} onChange={(e) => set('runtime_version', e.target.value)}>
+                  <option value="">Default ({runtimeTemplate?.default_version || 'auto'})</option>
+                  {versionOptions.map((v) => (
+                    <option key={v} value={v}>{v}{v === runtimeTemplate?.default_version ? ' (default)' : ''}</option>
+                  ))}
+                </NativeSelect>
+              </Field>
+            ) : null}
             {isSourceMethod ? (
               <>
                 <Field label="Repository URL" htmlFor="set-repo" className="sm:col-span-2"><Input id="set-repo" value={form.repo_url} onChange={(e) => set('repo_url', e.target.value)} disabled={!canEditSource} /></Field>
