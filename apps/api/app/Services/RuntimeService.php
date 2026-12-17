@@ -1649,11 +1649,33 @@ if [ -f artisan ]; then
     fi
   fi
   php artisan package:discover --ansi >/dev/null 2>&1 || true
-  if [ "${RUN_STORAGE_LINK:-false}" = "true" ]; then
-    php artisan storage:link 2>/dev/null || true
+  if [ -d vendor/filament ]; then
+    php artisan filament:assets --no-interaction >/dev/null 2>&1 || true
   fi
-  if [ "${RUN_MIGRATIONS:-false}" = "true" ]; then
-    php artisan migrate --force || echo "WARN: database migration failed; continuing with existing schema" >&2
+  if [ "${RUN_STORAGE_LINK:-true}" = "true" ]; then
+    php artisan storage:link --no-interaction 2>/dev/null || true
+  fi
+
+  # Wait briefly for an attached MySQL/PostgreSQL container before running DB commands.
+  if [ -n "${DB_HOST:-}" ] && [ "${DB_HOST}" != "127.0.0.1" ] && [ "${DB_HOST}" != "localhost" ]; then
+    DB_WAIT_PORT="${DB_PORT:-3306}"
+    i=0
+    while [ "$i" -lt 15 ]; do
+      if php -r 'exit(@fsockopen(getenv("DB_HOST"), (int) (getenv("DB_PORT") ?: 3306), $e, $s, 2) ? 0 : 1);' 2>/dev/null; then
+        break
+      fi
+      i=$((i + 1))
+      sleep 1
+    done
+  fi
+
+  if [ "${RUN_DB_SHOW:-true}" = "true" ]; then
+    echo "---- Laravel database check (php artisan db:show) ----"
+    php artisan db:show --no-interaction || echo "WARN: php artisan db:show failed; check DB_* environment variables" >&2
+  fi
+  if [ "${RUN_MIGRATIONS:-true}" = "true" ]; then
+    echo "---- Laravel migrations (php artisan migrate --force) ----"
+    php artisan migrate --force --no-interaction || echo "WARN: database migration failed; continuing with existing schema" >&2
   fi
   if [ "${RUN_OPTIMIZE:-false}" = "true" ]; then
     php artisan optimize || echo "WARN: artisan optimize failed; continuing uncached" >&2

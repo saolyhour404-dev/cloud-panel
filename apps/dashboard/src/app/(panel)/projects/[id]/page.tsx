@@ -891,6 +891,18 @@ export default function ProjectDetailPage() {
                     target={{ project_id: id }}
                     mode={terminalMode}
                     title={terminalMode === 'console' ? `${p.name} - process console` : `${p.name} - container shell`}
+                    quickCommands={
+                      ['laravel', 'php'].includes(effectiveRuntime)
+                        ? [
+                            { label: 'migrate --force', command: 'php artisan migrate --force' },
+                            { label: 'db:show', command: 'php artisan db:show' },
+                            { label: 'laravel.log', command: 'tail -n 60 storage/logs/laravel.log' },
+                            { label: 'optimize:clear', command: 'php artisan optimize:clear' },
+                            { label: 'storage:link', command: 'php artisan storage:link' },
+                            { label: 'about', command: 'php artisan about' },
+                          ]
+                        : undefined
+                    }
                     hint={terminalMode === 'console'
                       ? 'Console input is sent to the container main process stdin. Apps that read commands or lines from stdin (bots, REPLs, CLIs) work here; plain web servers may not echo input. Sessions are single-use, time-limited and audited.'
                       : p.status === 'running'
@@ -1363,8 +1375,13 @@ function ProjectSettings({ project, nodes, addonCatalog, addonsLoading, onSaved,
       source_token: '', build_command: String(cfg.build_command || ''), output_directory: String(cfg.output_directory || ''), package_manager: String(cfg.package_manager || 'auto'),
       dockerfile_path: String(cfg.dockerfile_path || 'Dockerfile'), compose_file: String(cfg.compose_file || 'docker-compose.yml'), service_name: String(cfg.service_name || ''),
       registry_server: String(cfg.registry_server || 'https://index.docker.io/v1/'), registry_username: String(cfg.registry_username || ''), registry_password: '',
-      no_cache: Boolean(cfg.no_cache), spa_fallback: Boolean(cfg.spa_fallback), migrations: Boolean(cfg.migrations), queue_worker: Boolean(cfg.queue_worker), scheduler: Boolean(cfg.scheduler),
-      build_assets: cfg.build_assets !== false, storage_link: Boolean(cfg.storage_link), optimize_cache: Boolean(cfg.optimize_cache), auto_app_key: cfg.auto_app_key !== false,
+      no_cache: Boolean(cfg.no_cache), spa_fallback: Boolean(cfg.spa_fallback),
+      migrations: (project.runtime === 'laravel' || project.detected_meta?.runtime === 'laravel') ? cfg.migrations !== false : Boolean(cfg.migrations),
+      db_show: (project.runtime === 'laravel' || project.detected_meta?.runtime === 'laravel') ? cfg.db_show !== false : Boolean(cfg.db_show),
+      queue_worker: Boolean(cfg.queue_worker), scheduler: Boolean(cfg.scheduler),
+      build_assets: cfg.build_assets !== false,
+      storage_link: (project.runtime === 'laravel' || project.detected_meta?.runtime === 'laravel') ? cfg.storage_link !== false : Boolean(cfg.storage_link),
+      optimize_cache: Boolean(cfg.optimize_cache), auto_app_key: cfg.auto_app_key !== false,
       pre_deploy_command: String(cfg.pre_deploy_command || ''), post_deploy_command: String(cfg.post_deploy_command || ''),
       custom_nginx_config: String(cfg.custom_nginx_config || ''),
       addons: [...(project.addons ?? [])] as string[],
@@ -1373,7 +1390,7 @@ function ProjectSettings({ project, nodes, addonCatalog, addonsLoading, onSaved,
   const [form, setForm] = React.useState(buildInitialForm);
   const [saving, setSaving] = React.useState(false);
   const addonsSupported = addonsSupportedFor(project.runtime, project.deployment_method, undefined, templatesQuery.data ?? []);
-  const { versionOptions, defaultVersion, canChangeVersion } = resolveRuntimeVersionInfo(
+  const { effectiveRuntime: settingsEffectiveRuntime, versionOptions, defaultVersion, canChangeVersion } = resolveRuntimeVersionInfo(
     project.runtime,
     project.deployment_method,
     project.detected_meta?.runtime || project.detected_meta?.framework,
@@ -1390,7 +1407,7 @@ function ProjectSettings({ project, nodes, addonCatalog, addonsLoading, onSaved,
         build_command: form.build_command || null, output_directory: form.output_directory || null, package_manager: form.package_manager,
         dockerfile_path: form.dockerfile_path, compose_file: form.compose_file, service_name: form.service_name,
         registry_server: form.registry_server, registry_username: form.registry_username,
-        no_cache: form.no_cache, spa_fallback: form.spa_fallback, migrations: form.migrations, queue_worker: form.queue_worker, scheduler: form.scheduler,
+        no_cache: form.no_cache, spa_fallback: form.spa_fallback, migrations: form.migrations, db_show: form.db_show, queue_worker: form.queue_worker, scheduler: form.scheduler,
         build_assets: form.build_assets, storage_link: form.storage_link, optimize_cache: form.optimize_cache, auto_app_key: form.auto_app_key,
         pre_deploy_command: form.pre_deploy_command.trim() || null, post_deploy_command: form.post_deploy_command.trim() || null,
         custom_nginx_config: form.custom_nginx_config.trim() || null,
@@ -1541,12 +1558,13 @@ function ProjectSettings({ project, nodes, addonCatalog, addonsLoading, onSaved,
                 <Field label="Build output directory" htmlFor="set-out"><Input id="set-out" value={form.output_directory} onChange={(e) => set('output_directory', e.target.value)} disabled={!canEditSource} placeholder="dist" /></Field>
               </>
             ) : null}
-            {['laravel', 'php'].includes(project.runtime) ? (
+            {['laravel', 'php'].includes(settingsEffectiveRuntime) ? (
               <div className="grid gap-2.5 sm:col-span-2 sm:grid-cols-3">
                 {([
                   ['build_assets', 'Build Vite assets'],
-                  ['migrations', 'Run migrations'],
-                  ['storage_link', 'Storage link'],
+                  ['migrations', 'Auto migrate (--force)'],
+                  ['db_show', 'Auto DB check (db:show)'],
+                  ['storage_link', 'Auto storage:link'],
                   ['optimize_cache', 'Optimize cache'],
                   ['queue_worker', 'Queue worker'],
                   ['scheduler', 'Scheduler'],

@@ -1002,11 +1002,19 @@ class DeploymentService
             $defaults['NODE_ENV'] = 'production';
         }
         if (in_array($baseRuntime, ['laravel', 'php'], true)) {
+            $isLaravel = $baseRuntime === 'laravel';
             $defaults['APP_ENV'] = 'production';
-            $defaults['RUN_MIGRATIONS'] = ! empty($config['migrations']) ? 'true' : 'false';
+            $defaults['RUN_MIGRATIONS'] = array_key_exists('migrations', $config)
+                ? (! empty($config['migrations']) ? 'true' : 'false')
+                : ($isLaravel ? 'true' : 'false');
+            $defaults['RUN_DB_SHOW'] = array_key_exists('db_show', $config)
+                ? (! empty($config['db_show']) ? 'true' : 'false')
+                : ($isLaravel ? 'true' : 'false');
+            $defaults['RUN_STORAGE_LINK'] = array_key_exists('storage_link', $config)
+                ? (! empty($config['storage_link']) ? 'true' : 'false')
+                : ($isLaravel ? 'true' : 'false');
             $defaults['RUN_QUEUE_WORKER'] = ! empty($config['queue_worker']) ? 'true' : 'false';
             $defaults['RUN_SCHEDULER'] = ! empty($config['scheduler']) ? 'true' : 'false';
-            $defaults['RUN_STORAGE_LINK'] = ! empty($config['storage_link']) ? 'true' : 'false';
             $defaults['RUN_OPTIMIZE'] = ! empty($config['optimize_cache']) ? 'true' : 'false';
             $defaults['AUTO_APP_KEY'] = array_key_exists('auto_app_key', $config)
                 ? (! empty($config['auto_app_key']) ? 'true' : 'false')

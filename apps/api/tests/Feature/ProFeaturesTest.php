@@ -201,6 +201,10 @@ ENV;
             $startScript = (string) file_get_contents($tmp.'/.cloud-panel/start-app.sh');
             $this->assertStringContainsString('RUN_OPTIMIZE', $startScript);
             $this->assertStringContainsString('RUN_STORAGE_LINK', $startScript);
+            $this->assertStringContainsString('RUN_DB_SHOW', $startScript);
+            $this->assertStringContainsString('php artisan db:show', $startScript);
+            $this->assertStringContainsString('php artisan migrate --force', $startScript);
+            $this->assertStringContainsString('filament:assets', $startScript);
             $this->assertStringContainsString('rm -f bootstrap/cache/*.php public/hot', $startScript);
             $this->assertStringContainsString('php artisan package:discover', $startScript);
         } finally {
