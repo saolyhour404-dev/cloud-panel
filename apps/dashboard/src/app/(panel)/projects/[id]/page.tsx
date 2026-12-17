@@ -43,6 +43,42 @@ const TABS = [
 
 const ACTIVE_STATUSES = ['queued', 'preparing', 'building', 'deploying', 'healthcheck'];
 
+const FALLBACK_RUNTIME_VERSIONS: Record<string, { defaultVersion: string; options: string[] }> = {
+  laravel: { defaultVersion: '8.5', options: ['8.6', '8.5', '8.4', '8.3', '8.2'] },
+  php: { defaultVersion: '8.5', options: ['8.6', '8.5', '8.4', '8.3', '8.2', '8.1'] },
+  node: { defaultVersion: '24', options: ['26', '24', '22', '20', '18'] },
+  next: { defaultVersion: '24', options: ['26', '24', '22', '20', '18'] },
+  react: { defaultVersion: '24', options: ['26', '24', '22', '20', '18'] },
+  vue: { defaultVersion: '24', options: ['26', '24', '22', '20', '18'] },
+  telegram_bot_node: { defaultVersion: '24', options: ['26', '24', '22', '20', '18'] },
+  discord_bot_node: { defaultVersion: '24', options: ['26', '24', '22', '20', '18'] },
+  python: { defaultVersion: '3.13', options: ['3.15', '3.14', '3.13', '3.12', '3.11', '3.10'] },
+  django: { defaultVersion: '3.13', options: ['3.15', '3.14', '3.13', '3.12', '3.11', '3.10'] },
+  fastapi: { defaultVersion: '3.13', options: ['3.15', '3.14', '3.13', '3.12', '3.11', '3.10'] },
+  flask: { defaultVersion: '3.13', options: ['3.15', '3.14', '3.13', '3.12', '3.11', '3.10'] },
+  telegram_bot_python: { defaultVersion: '3.13', options: ['3.15', '3.14', '3.13', '3.12', '3.11', '3.10'] },
+  discord_bot_python: { defaultVersion: '3.13', options: ['3.15', '3.14', '3.13', '3.12', '3.11', '3.10'] },
+  go: { defaultVersion: '1.27', options: ['1.27', '1.26', '1.25', '1.24', '1.23', '1.22'] },
+};
+
+function resolveRuntimeVersionInfo(
+  runtime: string,
+  deploymentMethod: string,
+  detectedRuntime: string | null | undefined,
+  templates: import('@cloud-panel/types').RuntimeTemplate[] | undefined,
+) {
+  const effectiveRuntime = (runtime === 'auto' ? (detectedRuntime || '') : runtime).toLowerCase();
+  const template = (templates ?? []).find((t) => t.slug.toLowerCase() === effectiveRuntime);
+  const fallback = FALLBACK_RUNTIME_VERSIONS[effectiveRuntime];
+  const versionOptions = (template?.version_options && template.version_options.length > 0)
+    ? template.version_options
+    : (fallback?.options ?? []);
+  const defaultVersion = template?.default_version || fallback?.defaultVersion || 'auto';
+  const canChangeVersion = !['image', 'dockerfile', 'docker_compose'].includes(deploymentMethod)
+    && !['image', 'dockerfile', 'docker_compose', 'static'].includes(effectiveRuntime);
+  return { effectiveRuntime, template, versionOptions, defaultVersion, canChangeVersion };
+}
+
 function deploymentTone(status: string) {
   return PROJECT_STATUS_TONES[status] || 'neutral';
 }
@@ -280,9 +316,12 @@ export default function ProjectDetailPage() {
   }
 
   const p = project;
-  const effectiveRuntime = p.runtime === 'auto' ? (p.detected_meta?.runtime || '') : p.runtime;
-  const runtimeTemplate = (templatesQuery.data ?? []).find((t) => t.slug === effectiveRuntime);
-  const versionOptions = runtimeTemplate?.version_options ?? [];
+  const { effectiveRuntime, template: runtimeTemplate, versionOptions, defaultVersion, canChangeVersion } = resolveRuntimeVersionInfo(
+    p.runtime,
+    p.deployment_method,
+    p.detected_meta?.runtime || p.detected_meta?.framework,
+    templatesQuery.data,
+  );
   const openVersionDialog = () => {
     setSelectedVersion(p.runtime_version || '');
     setVersionDialogOpen(true);
@@ -322,7 +361,14 @@ export default function ProjectDetailPage() {
             </div>
             <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-muted-foreground">{p.description || 'No description yet — add one in Settings.'}</p>
             <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
-              <span className="flex items-center gap-1.5"><Layers className="size-3.5" /> {p.runtime === 'auto' ? 'Auto-detect' : p.runtime}{p.runtime_version ? ` ${p.runtime_version}` : ''}</span>
+              <span className="flex items-center gap-1.5">
+                <Layers className="size-3.5" /> {p.runtime === 'auto' ? (effectiveRuntime ? `Auto (${effectiveRuntime})` : 'Auto-detect') : p.runtime}{p.runtime_version ? ` ${p.runtime_version}` : (defaultVersion !== 'auto' ? ` (${defaultVersion})` : '')}
+                {canChangeVersion ? (
+                  <button type="button" onClick={openVersionDialog} className="ml-1 rounded-md border border-border bg-surface px-1.5 py-0.5 text-[11px] font-medium text-primary hover:bg-muted">
+                    Change version
+                  </button>
+                ) : null}
+              </span>
               <span className="flex items-center gap-1.5"><ServerIcon /> {p.node?.name || 'No node assigned'}</span>
               <span className="flex items-center gap-1.5 font-mono">container :{p.port}</span>
               {exposeDirectPort && p.host_port ? <span className="flex items-center gap-1.5 font-mono">public :{p.host_port}</span> : !exposeDirectPort ? <span className="flex items-center gap-1.5 text-success"><ShieldCheck className="size-3.5" /> direct port closed</span> : null}
@@ -507,7 +553,7 @@ export default function ProjectDetailPage() {
               <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0">
                 <div><CardTitle>Runtime configuration</CardTitle><CardDescription>How this project is built, started and routed</CardDescription></div>
                 <div className="flex items-center gap-1.5">
-                  {versionOptions.length > 0 ? (
+                  {canChangeVersion ? (
                     <Button variant="secondary" size="sm" onClick={openVersionDialog}>
                       <Layers className="size-3.5" /> Change version
                     </Button>
@@ -1039,18 +1085,27 @@ export default function ProjectDetailPage() {
             <Field
               label="Runtime version"
               htmlFor="quick-runtime-version"
-              hint={`Current: ${p.runtime_version || `Default (${runtimeTemplate?.default_version || 'auto'})`}`}
+              hint={`Current: ${p.runtime_version || `Default (${defaultVersion})`}`}
             >
-              <NativeSelect
-                id="quick-runtime-version"
-                value={selectedVersion}
-                onChange={(e) => setSelectedVersion(e.target.value)}
-              >
-                <option value="">Default ({runtimeTemplate?.default_version || 'auto'})</option>
-                {versionOptions.map((v) => (
-                  <option key={v} value={v}>{v}{v === runtimeTemplate?.default_version ? ' (default)' : ''}</option>
-                ))}
-              </NativeSelect>
+              {versionOptions.length > 0 ? (
+                <NativeSelect
+                  id="quick-runtime-version"
+                  value={selectedVersion}
+                  onChange={(e) => setSelectedVersion(e.target.value)}
+                >
+                  <option value="">Default ({defaultVersion})</option>
+                  {versionOptions.map((v) => (
+                    <option key={v} value={v}>{v}{v === defaultVersion ? ' (default)' : ''}</option>
+                  ))}
+                </NativeSelect>
+              ) : (
+                <Input
+                  id="quick-runtime-version"
+                  value={selectedVersion}
+                  onChange={(e) => setSelectedVersion(e.target.value)}
+                  placeholder="e.g. 8.4, 22, 3.13 (leave blank for default)"
+                />
+              )}
             </Field>
           </DialogBody>
           <DialogFooter>
@@ -1318,9 +1373,12 @@ function ProjectSettings({ project, nodes, addonCatalog, addonsLoading, onSaved,
   const [form, setForm] = React.useState(buildInitialForm);
   const [saving, setSaving] = React.useState(false);
   const addonsSupported = addonsSupportedFor(project.runtime, project.deployment_method, undefined, templatesQuery.data ?? []);
-  const effectiveRuntime = project.runtime === 'auto' ? (project.detected_meta?.runtime || '') : project.runtime;
-  const runtimeTemplate = (templatesQuery.data ?? []).find((t) => t.slug === effectiveRuntime);
-  const versionOptions = runtimeTemplate?.version_options ?? [];
+  const { versionOptions, defaultVersion, canChangeVersion } = resolveRuntimeVersionInfo(
+    project.runtime,
+    project.deployment_method,
+    project.detected_meta?.runtime || project.detected_meta?.framework,
+    templatesQuery.data,
+  );
   const hasBrowserAddon = form.addons.some((addonId) => addonId === 'chromium' || addonId === 'firefox');
 
   const save = async () => {
@@ -1346,7 +1404,7 @@ function ProjectSettings({ project, nodes, addonCatalog, addonsLoading, onSaved,
         build_config: buildConfig,
         addons: form.addons,
       };
-      if (versionOptions.length > 0 || project.runtime_version) payload.runtime_version = form.runtime_version || null;
+      if (canChangeVersion || project.runtime_version) payload.runtime_version = form.runtime_version || null;
       if (['github', 'gitlab', 'git', 'dockerfile', 'docker_compose'].includes(project.deployment_method)) { payload.repo_url = form.repo_url || null; payload.repo_branch = form.repo_branch || 'main'; }
       if (form.source_token) payload.source_token = form.source_token;
       if (project.deployment_method === 'image') payload.image = form.image || null;
@@ -1438,14 +1496,18 @@ function ProjectSettings({ project, nodes, addonCatalog, addonsLoading, onSaved,
         <Card>
           <CardHeader><CardTitle>Source &amp; build</CardTitle><CardDescription>{canEditSource ? 'Adjust how the image is fetched and built.' : 'Stop the project to change its source, deployment method or build commands.'}</CardDescription></CardHeader>
           <CardContent className="grid gap-4 sm:grid-cols-2">
-            {versionOptions.length > 0 ? (
+            {canChangeVersion ? (
               <Field label="Runtime version" htmlFor="set-runtime-version" hint="Applied on the next deploy (e.g. switch PHP 8.5 to 8.4 for older Laravel apps).">
-                <NativeSelect id="set-runtime-version" value={form.runtime_version} onChange={(e) => set('runtime_version', e.target.value)}>
-                  <option value="">Default ({runtimeTemplate?.default_version || 'auto'})</option>
-                  {versionOptions.map((v) => (
-                    <option key={v} value={v}>{v}{v === runtimeTemplate?.default_version ? ' (default)' : ''}</option>
-                  ))}
-                </NativeSelect>
+                {versionOptions.length > 0 ? (
+                  <NativeSelect id="set-runtime-version" value={form.runtime_version} onChange={(e) => set('runtime_version', e.target.value)}>
+                    <option value="">Default ({defaultVersion})</option>
+                    {versionOptions.map((v) => (
+                      <option key={v} value={v}>{v}{v === defaultVersion ? ' (default)' : ''}</option>
+                    ))}
+                  </NativeSelect>
+                ) : (
+                  <Input id="set-runtime-version" value={form.runtime_version} onChange={(e) => set('runtime_version', e.target.value)} placeholder="e.g. 8.4, 22, 3.13" />
+                )}
               </Field>
             ) : null}
             {isSourceMethod ? (
