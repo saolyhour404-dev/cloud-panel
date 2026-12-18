@@ -143,8 +143,11 @@ It is **not** a hosting business: there is no registration, billing, subscriptio
 On a fresh Ubuntu VPS, the installer sets up **everything**: Docker Engine + Compose plugin, the application source, all secrets, the MySQL 8.4 panel database, the bundled local node agent, a random direct HTTPS port and the private admin login. It asks for your admin email and admin password (plus an optional custom domain), then starts and health-checks the whole stack.
 
 ```bash
-# One command on a fresh Ubuntu VPS:
+# One command on a fresh Ubuntu VPS — default URL: https://<server-ip>:<random-port>
 curl -fsSL https://raw.githubusercontent.com/saolyhour404-dev/cloud-panel/main/install.sh | sudo bash
+
+# Or set your own panel domain in the same command (e.g. panel.example.com or cloud.example.com):
+curl -fsSL https://raw.githubusercontent.com/saolyhour404-dev/cloud-panel/main/install.sh | sudo bash -s -- --domain panel.example.com
 ```
 
 Or, from an existing checkout:
@@ -156,7 +159,7 @@ sudo bash install.sh
 What you'll be asked:
 
 1. **Admin email** and **admin password** — the private login for the panel. The password must be at least 12 characters with upper/lowercase letters, a number and a symbol. It is stored only as a bcrypt hash in MySQL, never in `.env`.
-2. **Custom panel domain (optional)** — press Enter to skip. The panel is immediately reachable at **`https://<server-ip>:<random-port>`** with a generated self-signed IP certificate (accept the browser warning once). Enter a hostname whose DNS `A` record points to the VPS to also serve the panel at `https://<domain>` with a trusted Let's Encrypt certificate.
+2. **Panel domain (optional)** — enter your own hostname such as `panel.example.com` or `cloud.example.com` (its DNS `A` record must point to the VPS), or press Enter to use the default URL only. The panel is immediately reachable at **`https://<server-ip>:<random-port>`** with a generated self-signed IP certificate (accept the browser warning once). With a custom domain, the panel is also served at `https://<domain>` with a trusted Let's Encrypt certificate once DNS points to the VPS.
 
 Non-interactive / scripted install:
 
@@ -164,10 +167,11 @@ Non-interactive / scripted install:
 sudo bash install.sh --non-interactive \
   --email you@example.com \
   --password 'YourStrong!Password2026'
-# Optional: add --domain panel.example.com  (otherwise direct https://<ip>:<random-port>)
+# Optional custom domain: add --domain panel.example.com (or cloud.example.com)
+# Otherwise the default direct URL https://<ip>:<random-port> is used.
 ```
 
-Re-running `install.sh` keeps existing secrets and data, keeps the selected random port, applies any flags you pass (for example `--password` to reset the admin password, `--domain` to change the hostname, `--panel-port` to change the direct port), and brings the stack up to date. See [docs/installation.md](docs/installation.md) for all options and the manual install path.
+Re-running `install.sh` keeps existing secrets and data, keeps the selected random port, applies any flags you pass (for example `--password` to reset the admin password, `--domain cloud.example.com` to change the hostname, `--domain none` to clear a custom domain, `--panel-port` to change the direct port), and brings the stack up to date. See [docs/installation.md](docs/installation.md) for all options and the manual install path.
 
 Open the printed `https://<server-ip>:<random-port>` address and sign in with the admin email/password you entered. On boot the API runs migrations against MySQL, seeds runtime/game templates, creates the admin, and registers the bundled local agent as the `local-node` (roles: web, game, database, general) once it responds.
 

@@ -9,8 +9,11 @@ Run **one command** on a fresh Ubuntu VPS. The installer installs Docker Engine 
 Default address after installation: **`https://<server-ip>:<random-port>`** — the panel is immediately reachable without DNS or a domain, using HTTPS with a generated self-signed certificate that includes the server IP (accept the browser warning once). If you also enter a custom domain, the panel is served at `https://<domain>` with a trusted Let's Encrypt certificate.
 
 ```bash
-# From a hosted copy of this repository:
+# Default URL (https://<server-ip>:<random-port>):
 curl -fsSL https://raw.githubusercontent.com/saolyhour404-dev/cloud-panel/main/install.sh | sudo bash
+
+# Custom panel domain (panel.example.com or cloud.example.com, etc.):
+curl -fsSL https://raw.githubusercontent.com/saolyhour404-dev/cloud-panel/main/install.sh | sudo bash -s -- --domain panel.example.com
 ```
 
 Or, from an existing checkout:
@@ -30,7 +33,7 @@ The installer prompts for:
 |---|---|
 | Admin login email | Private administrator account (lowercased) |
 | Admin password | Minimum 12 characters with uppercase, lowercase, a number and a symbol; entered twice without echo |
-| Custom panel domain | Optional; press Enter to use `https://<server-ip>:<random-port>` only. `https://` prefixes and paths are stripped automatically |
+| Custom panel domain | Optional; enter e.g. `panel.example.com` or `cloud.example.com`, or press Enter to use the default `https://<server-ip>:<random-port>` URL only. `https://` prefixes and paths are stripped automatically |
 
 Useful installer options (also available as `CP_*` environment variables):
 
@@ -39,7 +42,7 @@ Useful installer options (also available as `CP_*` environment variables):
 | `--repo URL` | Git repository to clone when the script is not run inside a checkout (default clone dir `/opt/cloud-panel`) |
 | `--branch NAME` | Branch to clone (default `main`) |
 | `--dir DIR` | Clone directory |
-| `--domain HOST` | Optional custom panel hostname (default: direct IP + port only) |
+| `--domain HOST` | Optional custom panel hostname, e.g. `panel.example.com` or `cloud.example.com` (default: direct IP + port only; on a re-run pass `--domain none` to clear a custom domain) |
 | `--panel-port PORT` | Direct HTTPS port (default: random free port 20000–59999; generated on first install and kept on re-runs) |
 | `--email EMAIL` | Administrator login email |
 | `--password PASS` | Administrator password |
@@ -58,7 +61,7 @@ Scripted example:
 sudo bash install.sh --non-interactive \
   --email you@example.com \
   --password 'YourStrong!Password2026'
-# Optional: --domain panel.example.com --panel-port 34567
+# Optional: add --domain panel.example.com (or cloud.example.com) --panel-port 34567
 ```
 
 What the installer does:

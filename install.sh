@@ -19,13 +19,16 @@
 # Usage:
 #   sudo bash install.sh
 #   curl -fsSL https://raw.githubusercontent.com/saolyhour404-dev/cloud-panel/main/install.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/saolyhour404-dev/cloud-panel/main/install.sh | sudo bash -s -- --domain panel.example.com
 #
 # Options:
 #   --repo URL             Git repository URL (default: https://github.com/saolyhour404-dev/cloud-panel.git)
 #   --branch NAME          Git branch to clone (default: main)
 #   --dir DIR              Clone directory (default: /opt/cloud-panel)
-#   --domain HOST          Optional custom panel hostname (e.g. panel.example.com);
-#                          omit to use https://<server-ip>:<random-port>
+#   --domain HOST          Optional custom panel hostname (e.g. panel.example.com or
+#                          cloud.example.com); omit to use the default
+#                          https://<server-ip>:<random-port> URL only. On a re-run,
+#                          pass --domain none to clear a custom domain.
 #   --panel-port PORT      Direct HTTPS port (default: random free port 20000-59999)
 #   --email EMAIL          Administrator login email
 #   --password PASS        Administrator password (otherwise prompted securely)
@@ -69,12 +72,20 @@ Cloud Panel — one-command installer for Ubuntu 22.04/24.04 LTS (Debian 12+)
 Usage:
   sudo bash install.sh
   curl -fsSL https://raw.githubusercontent.com/saolyhour404-dev/cloud-panel/main/install.sh | sudo bash
+  curl -fsSL https://raw.githubusercontent.com/saolyhour404-dev/cloud-panel/main/install.sh | sudo bash -s -- --domain panel.example.com
+
+Examples:
+  Default URL (no domain):   https://<server-ip>:<random-port>
+  Custom domain examples:    --domain panel.example.com  or  --domain cloud.example.com
+  Point the domain's DNS A record at the server IP before or after installing.
 
 Options:
   --repo URL             Git repository URL (default: https://github.com/saolyhour404-dev/cloud-panel.git)
   --branch NAME          Git branch to clone (default: main)
   --dir DIR              Clone directory (default: /opt/cloud-panel)
-  --domain HOST          Optional custom panel hostname (default: direct https://<ip>:<port>)
+  --domain HOST          Custom panel hostname (e.g. panel.example.com or cloud.example.com).
+                          Omit for the default https://<ip>:<port> URL; on a re-run pass
+                          --domain none to clear a custom domain.
   --panel-port PORT      Direct HTTPS port (default: random free port 20000-59999)
   --email EMAIL          Administrator login email
   --password PASS        Administrator password (otherwise prompted securely)
@@ -208,12 +219,25 @@ dotenv_quote() { # single-quote a value for Compose .env (strips quotes/newlines
 
 normalize_domain() {
   local d="$1"
+  d="$(printf '%s' "$d" | tr -d '[:space:]')"
   d="${d#http://}"; d="${d#https://}"; d="${d%%/*}"; d="${d%.}"
   printf '%s' "$d" | tr '[:upper:]' '[:lower:]'
 }
 
 valid_domain() {
   [[ "$1" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$ ]]
+}
+
+# Used for --domain/CP_DOMAIN and the interactive prompt.
+is_domain_reset_value() {
+  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+    none|off|default|no-domain) return 0 ;;
+  esac
+  return 1
+}
+
+default_panel_domain() {
+  printf 'panel.%s.sslip.io' "${PUBLIC_IP//./-}"
 }
 
 valid_email() {
@@ -454,14 +478,21 @@ if [ "$EXISTING" = "1" ]; then
   valid_port "$PANEL_PORT" || die "Invalid PANEL_PORT '$PANEL_PORT' in .env."
   set_env "$ENV_FILE" PANEL_PORT "$PANEL_PORT"
 
-  DOMAIN_CUSTOM=1
+  if [ "$DOMAIN" = "$(default_panel_domain)" ]; then DOMAIN_CUSTOM=0; else DOMAIN_CUSTOM=1; fi
   # Optional overrides (flags or CP_* env vars).
-  if [ -n "$ARG_DOMAIN" ]; then DOMAIN="$(normalize_domain "$ARG_DOMAIN")"; fi
-  valid_domain "$DOMAIN" || die "Invalid --domain '${ARG_DOMAIN:-$DOMAIN}'."
-  set_env "$ENV_FILE" PANEL_DOMAIN "$DOMAIN"
   if [ -n "$ARG_DOMAIN" ]; then
+    if is_domain_reset_value "$ARG_DOMAIN"; then
+      DOMAIN="$(default_panel_domain)"
+      DOMAIN_CUSTOM=0
+    else
+      DOMAIN="$(normalize_domain "$ARG_DOMAIN")"
+      valid_domain "$DOMAIN" || die "Invalid --domain '$ARG_DOMAIN'. Example: panel.example.com or cloud.example.com"
+      DOMAIN_CUSTOM=1
+    fi
+    set_env "$ENV_FILE" PANEL_DOMAIN "$DOMAIN"
     set_env "$ENV_FILE" WS_PUBLIC_URL "wss://${DOMAIN}/ws"
   fi
+  valid_domain "$DOMAIN" || die "Invalid PANEL_DOMAIN '${DOMAIN}' in .env. Example: panel.example.com or cloud.example.com"
 
   if [ -n "$ARG_EMAIL" ]; then
     ADMIN_EMAIL="$(printf '%s' "$ARG_EMAIL" | tr '[:upper:]' '[:lower:]')"
@@ -551,17 +582,31 @@ else
   fi
   ok "Direct HTTPS address will be https://${PUBLIC_IP}:${PANEL_PORT}"
 
+  if is_domain_reset_value "$ARG_DOMAIN"; then ARG_DOMAIN=""; fi
   if [ -z "$ARG_DOMAIN" ] && can_prompt; then
-    prompt_value ARG_DOMAIN "Custom panel domain (optional — press Enter to use https://${PUBLIC_IP}:${PANEL_PORT} only)" ""
+    printf '\n%sCustom panel domain%s (optional)\n' "$C_BOLD" "$C_RESET"
+    printf '  Press Enter to use the default URL only: https://%s:%s\n' "$PUBLIC_IP" "$PANEL_PORT"
+    printf '  Or enter a hostname such as panel.example.com or cloud.example.com.\n'
+    printf '  Point its DNS A record at %s to get trusted HTTPS via Let\x27s Encrypt.\n\n' "$PUBLIC_IP"
+    while :; do
+      prompt_value ARG_DOMAIN "Panel domain (Enter = default URL)" ""
+      [ -z "$ARG_DOMAIN" ] && break
+      if is_domain_reset_value "$ARG_DOMAIN"; then ARG_DOMAIN=""; break; fi
+      DOMAIN="$(normalize_domain "$ARG_DOMAIN")"
+      valid_domain "$DOMAIN" && break
+      warn "Invalid domain '$ARG_DOMAIN'. Enter a hostname like panel.example.com or cloud.example.com, or press Enter for the default URL."
+      ARG_DOMAIN=""
+      DOMAIN=""
+    done
   fi
   if [ -z "$ARG_DOMAIN" ]; then
     # A free wildcard-DNS hostname keeps the domain-based Traefik router valid
     # and enables a trusted Let's Encrypt certificate once 80/443 are reachable.
-    DOMAIN="panel.${PUBLIC_IP//./-}.sslip.io"
+    DOMAIN="$(default_panel_domain)"
     DOMAIN_CUSTOM=0
   else
     DOMAIN="$(normalize_domain "$ARG_DOMAIN")"
-    valid_domain "$DOMAIN" || die "Invalid domain '$ARG_DOMAIN'. Example: panel.example.com"
+    valid_domain "$DOMAIN" || die "Invalid domain '$ARG_DOMAIN'. Example: panel.example.com or cloud.example.com"
     DOMAIN_CUSTOM=1
   fi
 
