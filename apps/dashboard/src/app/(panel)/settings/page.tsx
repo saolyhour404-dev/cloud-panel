@@ -9,8 +9,9 @@ import {
   Save, Server, Settings2, ShieldCheck, Smartphone, Trash2, Webhook,
 } from 'lucide-react';
 import { cn, DEPLOYMENT_STATUS_LABELS, formatDate, getErrorMessage, relativeTime } from '@cloud-panel/shared';
-import type { ApiToken, GameTemplate, RuntimeTemplate, ServerSettings, SessionInfo } from '@cloud-panel/types';
+import type { ApiToken, GameTemplate, Passkey, RuntimeTemplate, ServerSettings, SessionInfo } from '@cloud-panel/types';
 import { ApiError, authApi, settingsApi, templatesApi, tokensApi, type MeResponse } from '@/lib/api';
+import { createPasskeyCredential, passkeysSupported } from '@/lib/webauthn';
 import { useAuth } from '@/components/providers';
 import { PageHeader, EmptyState, ErrorState, CopyButton, ConfirmDialog, CodeBlock, RuntimeMark } from '@/components/shared';
 import { SharedEnvGroupsPanel } from '@/components/project-extras';
@@ -156,9 +157,25 @@ function AlertSettingsForm({ settings, onSaved }: { settings: ServerSettings; on
     telegram_bot_token: '',
     telegram_chat_id: settings.telegram_chat_id || '',
     discord_webhook_url: '',
+    smtp_host: settings.smtp_host || '',
+    smtp_port: String(settings.smtp_port ?? 587),
+    smtp_username: settings.smtp_username || '',
+    smtp_password: '',
+    smtp_encryption: settings.smtp_encryption || 'tls',
+    mail_from_address: settings.mail_from_address || '',
+    mail_from_name: settings.mail_from_name || '',
+    alert_email_to: settings.alert_email_to || '',
     notify_on_deploy_success: settings.notify_on_deploy_success !== false,
     notify_on_deploy_failed: settings.notify_on_deploy_failed !== false,
     notify_on_alerts: settings.notify_on_alerts !== false,
+    notify_telegram_enabled: settings.notify_telegram_enabled !== false,
+    notify_discord_enabled: settings.notify_discord_enabled !== false,
+    notify_webhook_enabled: settings.notify_webhook_enabled !== false,
+    notify_email_enabled: settings.notify_email_enabled !== false,
+    notify_telegram_min_severity: settings.notify_telegram_min_severity || 'info',
+    notify_discord_min_severity: settings.notify_discord_min_severity || 'info',
+    notify_webhook_min_severity: settings.notify_webhook_min_severity || 'info',
+    notify_email_min_severity: settings.notify_email_min_severity || 'info',
   }));
   const save = useMutation({
     mutationFn: () => {
@@ -172,25 +189,41 @@ function AlertSettingsForm({ settings, onSaved }: { settings: ServerSettings; on
         agent_offline_after: Number(form.agent_offline_after),
         alert_webhook_url: form.alert_webhook_url.trim() || null,
         telegram_chat_id: form.telegram_chat_id.trim() || null,
+        smtp_host: form.smtp_host.trim() || null,
+        smtp_port: Number(form.smtp_port) || 587,
+        smtp_username: form.smtp_username.trim() || null,
+        smtp_encryption: form.smtp_encryption,
+        mail_from_address: form.mail_from_address.trim() || null,
+        mail_from_name: form.mail_from_name.trim() || null,
+        alert_email_to: form.alert_email_to.trim() || null,
         notify_on_deploy_success: form.notify_on_deploy_success,
         notify_on_deploy_failed: form.notify_on_deploy_failed,
         notify_on_alerts: form.notify_on_alerts,
+        notify_telegram_enabled: form.notify_telegram_enabled,
+        notify_discord_enabled: form.notify_discord_enabled,
+        notify_webhook_enabled: form.notify_webhook_enabled,
+        notify_email_enabled: form.notify_email_enabled,
+        notify_telegram_min_severity: form.notify_telegram_min_severity,
+        notify_discord_min_severity: form.notify_discord_min_severity,
+        notify_webhook_min_severity: form.notify_webhook_min_severity,
+        notify_email_min_severity: form.notify_email_min_severity,
       };
       if (form.alert_webhook_secret) payload.alert_webhook_secret = form.alert_webhook_secret;
       if (form.telegram_bot_token) payload.telegram_bot_token = form.telegram_bot_token;
       if (form.discord_webhook_url) payload.discord_webhook_url = form.discord_webhook_url;
+      if (form.smtp_password) payload.smtp_password = form.smtp_password;
       return settingsApi.update(payload);
     },
     onSuccess: () => {
       toast.success('Notification & alert settings saved');
-      setForm((f) => ({ ...f, alert_webhook_secret: '', telegram_bot_token: '', discord_webhook_url: '' }));
+      setForm((f) => ({ ...f, alert_webhook_secret: '', telegram_bot_token: '', discord_webhook_url: '', smtp_password: '' }));
       void queryClient.invalidateQueries({ queryKey: ['settings'] });
       onSaved();
     },
     onError: (e) => toast.error(errorText(e)),
   });
   const testChannel = useMutation({
-    mutationFn: (channel: 'telegram' | 'discord' | 'webhook') => settingsApi.testNotification(channel),
+    mutationFn: (channel: 'telegram' | 'discord' | 'webhook' | 'email') => settingsApi.testNotification(channel),
     onSuccess: (res) => toast.success('Test sent', { description: res.message }),
     onError: (e) => toast.error(errorText(e)),
   });
@@ -210,7 +243,7 @@ function AlertSettingsForm({ settings, onSaved }: { settings: ServerSettings; on
           </CardContent>
         </Card>
         <Card>
-          <CardHeader><CardTitle>Notification triggers</CardTitle><CardDescription>Choose which events send messages to Telegram, Discord and your webhook.</CardDescription></CardHeader>
+          <CardHeader><CardTitle>Notification triggers</CardTitle><CardDescription>Choose which events send messages to Telegram, Discord, email and your webhook.</CardDescription></CardHeader>
           <CardContent className="space-y-2.5">
             {([
               ['notify_on_deploy_success', 'Deployment succeeded', 'Notify when a build or rollback goes live'],
@@ -222,6 +255,41 @@ function AlertSettingsForm({ settings, onSaved }: { settings: ServerSettings; on
                 <Switch checked={form[key]} onCheckedChange={(v) => setForm({ ...form, [key]: v })} />
               </label>
             ))}
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader><CardTitle>Channel filters</CardTitle><CardDescription>Enable each delivery channel and choose the minimum alert severity it receives. Deploy notifications are always info-level.</CardDescription></CardHeader>
+          <CardContent className="space-y-2.5">
+            {([
+              ['telegram', 'Telegram'],
+              ['discord', 'Discord'],
+              ['email', 'Email (SMTP)'],
+              ['webhook', 'Custom webhook'],
+            ] as const).map(([channel, label]) => {
+              const enabledKey = `notify_${channel}_enabled` as const;
+              const severityKey = `notify_${channel}_min_severity` as const;
+              return (
+                <div key={channel} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface/50 p-3">
+                  <div className="flex items-center gap-3">
+                    <Switch checked={Boolean(form[enabledKey])} onCheckedChange={(v) => setForm({ ...form, [enabledKey]: v })} />
+                    <span className="text-[13px] font-medium">{label}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11.5px] text-muted-foreground">Min severity</span>
+                    <NativeSelect
+                      className="h-8 w-[112px] text-xs"
+                      value={form[severityKey]}
+                      disabled={!form[enabledKey]}
+                      onChange={(e) => setForm({ ...form, [severityKey]: e.target.value })}
+                    >
+                      <option value="info">Info</option>
+                      <option value="warning">Warning</option>
+                      <option value="critical">Critical</option>
+                    </NativeSelect>
+                  </div>
+                </div>
+              );
+            })}
           </CardContent>
         </Card>
       </div>
@@ -254,6 +322,33 @@ function AlertSettingsForm({ settings, onSaved }: { settings: ServerSettings; on
             </Field>
             <div className="flex justify-end">
               <Button type="button" size="sm" variant="secondary" loading={testChannel.isPending} onClick={() => testChannel.mutate('discord')}><Bell /> Test Discord</Button>
+            </div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader className="flex-row items-center justify-between space-y-0">
+            <div><CardTitle className="flex items-center gap-2"><Bell className="size-4 text-success" /> Email (SMTP) notifications</CardTitle><CardDescription>Send deployment and server alerts by email through your own SMTP server (Gmail app password, Mailgun, Postmark, Brevo, self-hosted, etc.).</CardDescription></div>
+            {s?.email_configured ? <Badge variant="success">Connected</Badge> : <Badge variant="secondary">Not set</Badge>}
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-[1fr_110px]">
+              <Field label="SMTP host" htmlFor="a-smtp-host"><Input id="a-smtp-host" placeholder="smtp.example.com" value={form.smtp_host} onChange={(e) => setForm({ ...form, smtp_host: e.target.value })} /></Field>
+              <Field label="Port" htmlFor="a-smtp-port"><Input id="a-smtp-port" type="number" min="1" max="65535" value={form.smtp_port} onChange={(e) => setForm({ ...form, smtp_port: e.target.value })} /></Field>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Username" htmlFor="a-smtp-user"><Input id="a-smtp-user" autoComplete="off" placeholder="Optional" value={form.smtp_username} onChange={(e) => setForm({ ...form, smtp_username: e.target.value })} /></Field>
+              <Field label="Password" htmlFor="a-smtp-pass" hint={s?.smtp_password_set ? 'Password saved. Leave blank to keep it.' : undefined}><PasswordInput id="a-smtp-pass" autoComplete="new-password" placeholder={s?.smtp_password_set ? '•••••••• (saved)' : 'Optional app password'} value={form.smtp_password} onChange={(e) => setForm({ ...form, smtp_password: e.target.value })} /></Field>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Encryption" htmlFor="a-smtp-enc"><NativeSelect id="a-smtp-enc" value={form.smtp_encryption} onChange={(e) => setForm({ ...form, smtp_encryption: e.target.value as 'tls' | 'ssl' | 'none' })}><option value="tls">STARTTLS (port 587)</option><option value="ssl">SSL/TLS (port 465)</option><option value="none">None (port 25 / local relay)</option></NativeSelect></Field>
+              <Field label="Send alerts to" htmlFor="a-mail-to" required><Input id="a-mail-to" type="email" placeholder="admin@example.com" value={form.alert_email_to} onChange={(e) => setForm({ ...form, alert_email_to: e.target.value })} /></Field>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="From address" htmlFor="a-mail-from" hint="Defaults to the SMTP username or noreply@panel-host."><Input id="a-mail-from" type="email" placeholder="alerts@example.com" value={form.mail_from_address} onChange={(e) => setForm({ ...form, mail_from_address: e.target.value })} /></Field>
+              <Field label="From name" htmlFor="a-mail-from-name"><Input id="a-mail-from-name" placeholder={s?.panel_name || 'Cloud Panel'} value={form.mail_from_name} onChange={(e) => setForm({ ...form, mail_from_name: e.target.value })} /></Field>
+            </div>
+            <div className="flex justify-end">
+              <Button type="button" size="sm" variant="secondary" loading={testChannel.isPending} onClick={() => testChannel.mutate('email')}><Bell /> Test email</Button>
             </div>
           </CardContent>
         </Card>
@@ -459,6 +554,28 @@ function SecuritySettings({ onChanged }: { onChanged: () => void }) {
   const disable = useMutation({ mutationFn: () => authApi.disableTwoFactor({ password: disableForm.password, code: disableForm.code.trim() }), onSuccess: () => { toast.success('Two-factor authentication disabled'); setDisableForm({ open: false, password: '', code: '' }); onChanged(); }, onError: (e) => toast.error(errorText(e)) });
   const revokeSession = useMutation({ mutationFn: (id: string) => authApi.revokeSession(id), onSuccess: () => { toast.success('Session revoked'); void sessionsQuery.refetch(); }, onError: (e) => toast.error(errorText(e)) });
 
+  const passkeysQuery = useQuery({ queryKey: ['auth-passkeys'], queryFn: authApi.passkeys });
+  const passkeys = passkeysQuery.data ?? [];
+  const [passkeySupported, setPasskeySupported] = React.useState(false);
+  const [passkeyDialogOpen, setPasskeyDialogOpen] = React.useState(false);
+  const [passkeyName, setPasskeyName] = React.useState('');
+  const [removePasskeyTarget, setRemovePasskeyTarget] = React.useState<Passkey | null>(null);
+  React.useEffect(() => { setPasskeySupported(passkeysSupported()); }, []);
+  const registerPasskey = useMutation({
+    mutationFn: async (name: string) => {
+      const options = await authApi.passkeyRegisterOptions();
+      const credential = await createPasskeyCredential(options);
+      return authApi.passkeyRegister({ name, ...credential });
+    },
+    onSuccess: (res) => { toast.success(res.message); setPasskeyDialogOpen(false); setPasskeyName(''); void passkeysQuery.refetch(); onChanged(); },
+    onError: (e) => toast.error(errorText(e)),
+  });
+  const removePasskey = useMutation({
+    mutationFn: (id: number) => authApi.deletePasskey(id),
+    onSuccess: () => { toast.success('Passkey removed'); setRemovePasskeyTarget(null); void passkeysQuery.refetch(); onChanged(); },
+    onError: (e) => toast.error(errorText(e)),
+  });
+
   return (
     <div className="grid gap-4 xl:grid-cols-2">
       <div className="space-y-4">
@@ -498,6 +615,24 @@ function SecuritySettings({ onChanged }: { onChanged: () => void }) {
 
       <div className="space-y-4">
         <Card>
+          <CardHeader className="flex-row flex-wrap items-start justify-between gap-2 space-y-0">
+            <div><CardTitle className="flex items-center gap-2"><KeyRound className="size-4 text-primary" /> Passkeys (WebAuthn)</CardTitle><CardDescription>Sign in with Face ID, Touch ID, Windows Hello, a hardware security key or your password manager. Passkeys are phishing-resistant and never leave your device.</CardDescription></div>
+            <Button size="sm" variant="secondary" disabled={!passkeySupported} onClick={() => { setPasskeyName(''); setPasskeyDialogOpen(true); }}><Plus /> Add passkey</Button>
+          </CardHeader>
+          <CardContent className="space-y-2.5">
+            {!passkeySupported ? <p className="rounded-xl border border-dashed border-border px-3 py-2.5 text-xs text-muted-foreground">This browser or connection does not support passkeys (requires HTTPS or localhost).</p> : null}
+            {passkeysQuery.isLoading ? <div className="h-20 animate-pulse rounded-xl bg-muted/60" /> : passkeys.length === 0 ? <p className="rounded-xl border border-dashed border-border px-4 py-5 text-center text-xs text-muted-foreground">No passkeys registered yet. Add one to sign in without typing your password.</p> : passkeys.map((passkey) => (
+              <div key={passkey.id} className="flex flex-col gap-2 rounded-xl border border-border bg-surface/50 p-3.5 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0">
+                  <p className="text-[13px] font-medium">{passkey.name}</p>
+                  <p className="mt-0.5 text-[11.5px] text-muted-foreground">Added {relativeTime(passkey.created_at)} · last used {passkey.last_used_at ? relativeTime(passkey.last_used_at) : 'never'}</p>
+                </div>
+                <Button variant="ghost" size="sm" className="text-muted-foreground hover:text-danger" onClick={() => setRemovePasskeyTarget(passkey)}><Trash2 /> Remove</Button>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+        <Card>
           <CardHeader><CardTitle className="flex items-center gap-2"><MonitorSmartphone className="size-4 text-primary" /> Active sessions</CardTitle><CardDescription>Browser sessions signed in to your account. Revoking a session signs that device out immediately.</CardDescription></CardHeader>
           <CardContent className="space-y-2.5">
             {sessionsQuery.isLoading ? <div className="h-24 animate-pulse rounded-xl bg-muted/60" /> : sessions.length === 0 ? <p className="rounded-xl border border-dashed border-border px-4 py-6 text-center text-xs text-muted-foreground">Session tracking uses the database session driver. Only the current session is shown when another driver is active.</p> : sessions.map((s: SessionInfo) => (
@@ -517,6 +652,9 @@ function SecuritySettings({ onChanged }: { onChanged: () => void }) {
       </div>
 
       <Dialog open={disableForm.open} onOpenChange={(open) => setDisableForm((s) => ({ ...s, open }))}><DialogContent size="sm"><DialogHeader><DialogTitle>Disable two-factor authentication</DialogTitle><DialogDescription>Confirm your password and a current authenticator or recovery code.</DialogDescription></DialogHeader><DialogBody className="space-y-4"><Field label="Password" htmlFor="dis-pw"><PasswordInput id="dis-pw" value={disableForm.password} onChange={(e) => setDisableForm({ ...disableForm, password: e.target.value })} /></Field><Field label="Authentication code"><Input value={disableForm.code} onChange={(e) => setDisableForm({ ...disableForm, code: e.target.value })} placeholder="000000 or recovery code" className="text-center font-mono tracking-[0.25em]" /></Field></DialogBody><DialogFooter><Button variant="ghost" onClick={() => setDisableForm({ open: false, password: '', code: '' })}>Cancel</Button><Button variant="destructive" loading={disable.isPending} disabled={!disableForm.password || disableForm.code.length < 6} onClick={() => disable.mutate()}>Disable 2FA</Button></DialogFooter></DialogContent></Dialog>
+
+      <Dialog open={passkeyDialogOpen} onOpenChange={setPasskeyDialogOpen}><DialogContent size="sm"><DialogHeader><DialogTitle>Add a passkey</DialogTitle><DialogDescription>Give this passkey a name so you can recognise it later (for example “Work laptop” or “Pixel phone”). Your browser will then ask you to create it with Face ID, Touch ID, Windows Hello or a security key.</DialogDescription></DialogHeader><DialogBody><Field label="Passkey name" htmlFor="passkey-name" required><Input id="passkey-name" autoFocus placeholder="Work laptop" value={passkeyName} onChange={(e) => setPasskeyName(e.target.value)} maxLength={100} /></Field></DialogBody><DialogFooter><Button variant="ghost" onClick={() => setPasskeyDialogOpen(false)}>Cancel</Button><Button loading={registerPasskey.isPending} disabled={!passkeyName.trim()} onClick={() => registerPasskey.mutate(passkeyName.trim())}><KeyRound /> Create passkey</Button></DialogFooter></DialogContent></Dialog>
+      <ConfirmDialog open={Boolean(removePasskeyTarget)} onOpenChange={(open) => !open && setRemovePasskeyTarget(null)} title={`Remove passkey “${removePasskeyTarget?.name ?? ''}”?`} description="You will no longer be able to sign in with this passkey. Your password and other passkeys keep working." confirmLabel="Remove passkey" loading={removePasskey.isPending} onConfirm={() => removePasskeyTarget && removePasskey.mutate(removePasskeyTarget.id)} />
     </div>
   );
 }

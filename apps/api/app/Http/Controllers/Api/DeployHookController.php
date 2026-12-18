@@ -18,6 +18,13 @@ class DeployHookController extends Controller
                 'url' => $project->deploy_hook_token
                     ? url('/api/webhooks/deploy/'.$project->deploy_hook_token)
                     : null,
+                'webhook_secret' => $project->webhook_secret,
+                'deployment_method' => $project->deployment_method,
+                'auto_deploy' => (bool) $project->auto_deploy,
+                'repo_branch' => $project->repo_branch,
+                'github_url' => url('/api/webhooks/github/'.$project->id),
+                'gitlab_url' => url('/api/webhooks/gitlab/'.$project->id),
+                'generic_url' => url('/api/webhooks/generic/'.$project->id),
             ],
         ]);
     }

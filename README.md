@@ -72,6 +72,8 @@ It is **not** a hosting business: there is no registration, billing, subscriptio
 - Build logs are streamed live from the node agent into the deployment record while the image builds and displayed live in the UI/CLI.
 - **Runtime auto-detection:** inspects the source tree for Node/Next/Vite (npm, pnpm, yarn lockfiles), Laravel/PHP, Go, Django (WSGI module), FastAPI/Flask (module + app variable), plain Python entrypoints, Dockerfiles, static sites and `Procfile` `web:` commands. The detected install, build, entrypoint and start commands are written to the deployment log and project overview; `{{PORT}}` is resolved automatically. A `package.json` used only for asset tooling (for example Tailwind) does not turn a plain HTML or PHP site into a Node app.
 - **Static HTML & frontend hosting:** plain HTML/CSS/JS sites and built frontends (Vite, React, Vue, Svelte, Astro, Angular) are served by the bundled Nginx runtime with optional SPA fallback and clean URLs (`/about` → `about.html`). ZIP archives created on Windows with backslash folder separators and nested folders are extracted correctly, and a single top-level folder in an archive is unwrapped automatically.
+- **One-click app catalog:** deploy popular self-hosted apps as managed prebuilt-image projects with auto-generated secrets, health checks, resource limits and optional domain wiring — n8n, Vaultwarden, Uptime Kuma, Gitea, PocketBase, MinIO, Ghost, Metabase, Redis Insight, code-server, Grafana, IT-Tools, Syncthing, Memos and Excalidraw.
+- **Auto-deploy webhooks:** GitHub push webhooks (`X-Hub-Signature-256`), GitLab push webhooks (`X-Gitlab-Token`) and a generic signed webhook (`X-Cloud-Panel-Signature: sha256=…`) trigger deployments for the tracked branch, in addition to secret CI/CD deploy hook URLs.
 - **Background workers & bots:** Dedicated built-in runtime presets **Telegram bot (Node.js)**, **Discord bot (Node.js)**, **Telegram bot (Python)** and **Discord bot (Python)** host long-running bots with no HTTP server — pick the preset, upload/connect the bot source, add `BOT_TOKEN` / `DISCORD_TOKEN` under Environment variables and deploy (no domain needed). Auto-detect also recognizes bots from Python/Node dependencies and entrypoints (`bot.py`, `aiogram`, `discord.js`, `telegraf`, …). Instead of failing on the default `/` HTTP probe, the deployment verifies the process stays up without restarting; exits during startup fail fast with container logs and a token diagnostic (`TelegramUnauthorizedError` → check `BOT_TOKEN` in project env). Clear the health path manually for other worker processes; Compose services also receive a Docker health check when a health path is configured.
 - **Add-ons for bot & web app hosting:** select **FFmpeg**, **aria2**, **ImageMagick**, **Chromium (headless Chrome)** and/or **Firefox (headless)** in step 2 of the project wizard or later under **Settings → Add-ons & system packages** (also `--addons ffmpeg,chromium` in `cloudctl`). Add-ons are installed at image build time into the final Alpine (`apk`) or Debian (`apt`) runtime stage — no Dockerfile editing or manual shell commands needed — and reapplied on every deploy/rebuild. Chromium ships a Docker-safe launcher (`--no-sandbox --disable-dev-shm-usage`) and exports `CHROME_BIN`, `CHROMIUM_BIN`, `PUPPETEER_EXECUTABLE_PATH` and `PUPPETEER_SKIP_CHROMIUM_DOWNLOAD`; Firefox exports `FIREFOX_BIN` and `MOZ_HEADLESS=1`. Works for Node/Next.js bots and web apps (Puppeteer, whatsapp-web.js, Playwright Chromium), Python/Django/FastAPI/Flask apps, Laravel/PHP, Go and all bot presets. Static/React/Vue sites and Dockerfile/Compose/prebuilt-image projects manage their own packages. See [docs/addons.md](docs/addons.md).
 - **Faster repeat deploys:** dependency layers are cached (Composer installs from `composer.json`/lock only, Python installs from `requirements.txt` before copying source), local `vendor`/`node_modules`/`.venv` folders are excluded from the upload context, Docker build output streams while it runs, and health checks poll every second with fast-start intervals.
@@ -110,6 +112,8 @@ It is **not** a hosting business: there is no registration, billing, subscriptio
 ### Nodes & infrastructure
 - Agent heartbeat every poll cycle persists real CPU, memory, disk, network, load, container counts and node usage history. Offline/maintenance nodes are never selected for new deployments; maintenance blocks placement; stale heartbeats are detected.
 - Add/edit/remove nodes, roles (web/game/database/general), labels (`public_ip` drives DNS targets), locations, maintenance mode, live container listing, per-node detail page.
+- **Host security controls:** per-node firewall management (inspect UFW/firewalld rules, add allow/deny rules with optional source IP/CIDR, delete rules) and fail2ban controls (jail status, banned IPs, one-click unban, start/stop/restart) through the signed agent. Published game-server ports are opened automatically.
+- **Docker disk cleanup:** per-node Docker disk usage breakdown and safe prune (stopped containers, dangling/all unused images, build cache, optional unused volumes) with reclaimed-space reporting.
 - SSH key pairs (RSA-3072) generated on the API, private key encrypted, fingerprint + public key shown once.
 - Infrastructure provider records (Hetzner, DigitalOcean, Vultr, Linode, generic SSH) with encrypted credentials and JSON defaults.
 - Cloud-init and `infrastructure/cloud-init/install-agent.sh` bootstrap Ubuntu LTS VPS nodes.
@@ -121,13 +125,14 @@ It is **not** a hosting business: there is no registration, billing, subscriptio
 - SHA-256 checksums, gzip/SQL/JSON verification, manual verify action, download, restore with checksum validation, retention pruning, per-resource schedules (`hourly`, `every_6_hours`, `daily`, `weekly`).
 
 ### Monitoring, alerts, terminal & files
-- Overview, project/game/database stats, node metrics, historical charts (`15m`–`30d` bucketed server-side), container reconcile, application health/restart-loop checks, DB and game health refresh, alert dedupe/resolve/acknowledge, optional signed webhook notifications.
+- Overview, project/game/database stats, node metrics, historical charts (`15m`–`30d` bucketed server-side), container reconcile, application health/restart-loop checks, DB and game health refresh, alert dedupe/resolve/acknowledge.
+- **Notification channels:** Telegram bot, Discord webhook, custom signed JSON webhook and email via your own SMTP server, each with an enable toggle and minimum severity filter (`info` / `warning` / `critical`); test each channel from Settings.
 - Secure xterm.js web terminal for project shells **and process consoles** (attach to container stdin/stdout) plus game consoles via the WS gateway.
 - File manager with browsing, text editing, multi-file drag-and-drop upload, ZIP upload/extract, download as ZIP, new file/folder, copy path, rename/move, chmod, delete; confined to the workload's named volume.
 - **Project SFTP drop folder:** enable an optional SFTP sidecar per project (auto-allocated port, generated credentials, reveal/rotate/disable, encrypted password). Uploads land directly in the project's persistent volume and appear in the file manager; the sidecar follows the project across deploy/start/stop/restart/delete.
 
 ### Security & account
-- Private admin-only login, no registration route, rate-limited login (5/min per email+IP), optional TOTP 2FA with QR code/recovery codes, HttpOnly encrypted session cookies + CSRF, session list/revoke, personal API tokens with abilities/expiry, password change revoking other sessions/tokens, CLI password reset (`php artisan cloud:user`).
+- Private admin-only login, no registration route, rate-limited login (5/min per email+IP), optional TOTP 2FA with QR code/recovery codes, **passkeys (WebAuthn)** with Face ID / Touch ID / Windows Hello / hardware keys (pure-PHP verification, single-use challenges, origin + RP ID checks, signature counter replay protection), HttpOnly encrypted session cookies + CSRF, session list/revoke, personal API tokens with abilities/expiry, password change revoking other sessions/tokens, CLI password reset (`php artisan cloud:user`).
 - SSRF guard for Git URLs and webhooks (private/loopback/reserved ranges rejected), archive ZIP-slip and symlink rejection, strict path normalization for files, argument-array process execution, commands executed only inside isolated containers.
 - Optional OAuth is intentionally **not enabled** (no second login path). No customer billing or tenant code exists anywhere in the repository.
 
@@ -138,8 +143,8 @@ It is **not** a hosting business: there is no registration, billing, subscriptio
 On a fresh Ubuntu VPS, the installer sets up **everything**: Docker Engine + Compose plugin, the application source, all secrets, the MySQL 8.4 panel database, the bundled local node agent, a random direct HTTPS port and the private admin login. It asks for your admin email and admin password (plus an optional custom domain), then starts and health-checks the whole stack.
 
 ```bash
-# One-liner from a hosted copy of this repository:
-curl -fsSL <your-raw-url>/install.sh | sudo bash -s -- --repo <your-repo-url>
+# One command on a fresh Ubuntu VPS:
+curl -fsSL https://raw.githubusercontent.com/saolyhour404-dev/cloud-panel/main/install.sh | sudo bash
 ```
 
 Or, from an existing checkout:
@@ -180,9 +185,9 @@ Add a second VPS as a node: run `infrastructure/cloud-init/install-agent.sh` the
 
 ```bash
 # On the node VPS (after installing Docker + Compose)
-git clone <repo> /opt/cloud-panel-src
+git clone https://github.com/saolyhour404-dev/cloud-panel.git /opt/cloud-panel-src
 sudo bash /opt/cloud-panel-src/infrastructure/cloud-init/install-agent.sh \
-  --panel-repo <repo-url> \
+  --panel-repo https://github.com/saolyhour404-dev/cloud-panel.git \
   --agent-url http://<private-node-ip>:9090 \
   --token "<same AGENT_TOKEN or per-node token>"
 ```
@@ -287,8 +292,8 @@ pnpm --filter dashboard build
 
 - **Storage limits** are applied as labels and tracked/alerts, but Docker local named volumes have no portable hard quota. Enforce hard quotas with XFS project quotas or a CSI/storage driver if you need them. CPU and memory limits are hard cgroup limits.
 - **Compose deployments** are built and started with `docker compose`; they are not zero-downtime and cannot be rolled back to an image tag. Rollback is available for image-based deployments (all regular runtimes, Dockerfile and prebuilt images).
-- **Git providers** support public/HTTPS repositories with optional token auth; auto-deploy webhooks are implemented for GitHub push events.
+- **Git providers** support public/HTTPS repositories with optional token auth; auto-deploy webhooks are implemented for GitHub push events, GitLab push events and generic HMAC-signed webhooks.
 - **Infrastructure providers** are credential records/extension points; the panel does not call provider APIs to create billable VPS instances. Nodes are installed with the provided cloud-init/agent installer.
-- **OAuth login** is intentionally omitted; the private panel uses password + optional TOTP + optional VPN/access gateway.
+- **OAuth login** is intentionally omitted; the private panel uses password + optional TOTP + passkeys + optional VPN/access gateway.
 - **SA-MP / FiveM** templates provide working runtime images but require you to upload server files and (for FiveM) provide a Cfx.re license key.
 - For the optional SFTP sidecar, game servers publish the configured SFTP port on the node. Restrict it with the host firewall, or disable SFTP when unused.

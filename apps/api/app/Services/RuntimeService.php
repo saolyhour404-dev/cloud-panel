@@ -1563,6 +1563,11 @@ http {
     keepalive_timeout 65;
     server_tokens off;
 
+    map \$http_x_forwarded_proto \$fastcgi_https {
+        default \$https;
+        https on;
+    }
+
     server {
         listen {$port};
         server_name _;
@@ -1578,6 +1583,8 @@ http {
             fastcgi_index index.php;
             include fastcgi_params;
             fastcgi_param SCRIPT_FILENAME \$document_root\$fastcgi_script_name;
+            fastcgi_param HTTPS \$fastcgi_https;
+            fastcgi_param HTTP_X_FORWARDED_PROTO \$http_x_forwarded_proto;
             fastcgi_param HTTP_PROXY "";
             fastcgi_read_timeout 120s;
         }

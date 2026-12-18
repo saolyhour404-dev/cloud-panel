@@ -4,10 +4,12 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\ActivityLog;
+use App\Models\Passkey;
 use App\Models\User;
 use App\Services\ActivityLogger;
 use App\Services\SettingsService;
 use App\Services\TotpService;
+use App\Services\WebAuthnService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -26,6 +28,7 @@ class AuthController extends Controller
     public function __construct(
         private readonly TotpService $totp,
         private readonly SettingsService $settings,
+        private readonly WebAuthnService $webauthn,
     ) {}
 
     public function login(Request $request): JsonResponse
@@ -100,6 +103,122 @@ class AuthController extends Controller
         return response()->json(['data' => ['two_factor_required' => false, 'user' => $user->fresh()]]);
     }
 
+    // ---- Passkeys (WebAuthn) -------------------------------------------------
+
+    public function passkeyLoginOptions(Request $request): JsonResponse
+    {
+        return response()->json(['data' => $this->webauthn->assertionOptions($request)]);
+    }
+
+    public function passkeyLogin(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'id' => ['required', 'string', 'max:1024'],
+            'type' => ['sometimes', 'nullable', 'string', 'max:32'],
+            'response' => ['required', 'array'],
+            'response.clientDataJSON' => ['required', 'string', 'max:16384'],
+            'response.authenticatorData' => ['required', 'string', 'max:16384'],
+            'response.signature' => ['required', 'string', 'max:16384'],
+            'response.userHandle' => ['sometimes', 'nullable', 'string', 'max:2048'],
+        ]);
+
+        $throttleKey = 'passkey-login:'.$request->ip();
+        if (RateLimiter::tooManyAttempts($throttleKey, 10)) {
+            $seconds = RateLimiter::availableIn($throttleKey);
+
+            return response()->json([
+                'message' => "Too many passkey attempts. Please try again in {$seconds} seconds.",
+                'code' => 'rate_limited',
+            ], 429)->header('Retry-After', (string) $seconds);
+        }
+
+        try {
+            $passkey = $this->webauthn->verifyAssertion($data, $request);
+        } catch (\Throwable $e) {
+            RateLimiter::hit($throttleKey, 60);
+            ActivityLogger::log('auth.passkey_login_failed', 'Failed passkey sign-in attempt', null, ['ip' => $request->ip()]);
+            throw ValidationException::withMessages(['passkey' => [$e->getMessage()]]);
+        }
+
+        $user = User::find($passkey->user_id);
+        if (! $user || ! $user->is_admin) {
+            RateLimiter::hit($throttleKey, 60);
+            throw ValidationException::withMessages(['passkey' => ['This passkey account is not allowed to sign in.']]);
+        }
+
+        RateLimiter::clear($throttleKey);
+        $this->completeLogin($request, $user, true);
+        RateLimiter::clear('login:'.Str::lower($user->email).'|'.$request->ip());
+        ActivityLogger::log('auth.passkey_login', "{$user->name} signed in with passkey [{$passkey->name}]", $user, ['passkey_id' => $passkey->id], $user);
+
+        return response()->json(['data' => ['two_factor_required' => false, 'user' => $user->fresh()]]);
+    }
+
+    public function passkeys(Request $request): JsonResponse
+    {
+        $items = $request->user()->passkeys()->orderByDesc('created_at')->get()
+            ->map(fn (Passkey $passkey) => $this->passkeyPayload($passkey));
+
+        return response()->json(['data' => $items]);
+    }
+
+    public function passkeyRegisterOptions(Request $request): JsonResponse
+    {
+        return response()->json(['data' => $this->webauthn->registrationOptions($request->user(), $request)]);
+    }
+
+    public function passkeyRegister(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'name' => ['required', 'string', 'min:1', 'max:100'],
+            'id' => ['required', 'string', 'max:1024'],
+            'type' => ['sometimes', 'nullable', 'string', 'max:32'],
+            'response' => ['required', 'array'],
+            'response.clientDataJSON' => ['required', 'string', 'max:16384'],
+            'response.attestationObject' => ['required', 'string', 'max:65536'],
+            'response.transports' => ['sometimes', 'nullable', 'array', 'max:5'],
+            'response.transports.*' => ['string', 'max:32'],
+        ]);
+        try {
+            $passkey = $this->webauthn->verifyRegistration($request->user(), $data, $request);
+        } catch (\Throwable $e) {
+            throw ValidationException::withMessages(['passkey' => [$e->getMessage()]]);
+        }
+        ActivityLogger::log('auth.passkey_registered', "Passkey [{$passkey->name}] registered", $request->user(), ['passkey_id' => $passkey->id], $request->user());
+
+        return response()->json([
+            'data' => $this->passkeyPayload($passkey),
+            'message' => 'Passkey registered. You can now sign in with it.',
+        ], 201);
+    }
+
+    public function destroyPasskey(Request $request, int $passkey): JsonResponse
+    {
+        $record = $request->user()->passkeys()->whereKey($passkey)->first();
+        if (! $record) {
+            abort(404, 'Passkey not found.');
+        }
+        $name = $record->name;
+        $record->delete();
+        ActivityLogger::log('auth.passkey_removed', "Passkey [{$name}] removed", $request->user(), ['passkey_id' => $passkey], $request->user());
+
+        return response()->json(['data' => ['deleted' => true]]);
+    }
+
+    /** @return array<string, mixed> */
+    protected function passkeyPayload(Passkey $passkey): array
+    {
+        return [
+            'id' => $passkey->id,
+            'name' => $passkey->name,
+            'aaguid' => $passkey->aaguid,
+            'transports' => $passkey->transports,
+            'sign_count' => $passkey->sign_count,
+            'last_used_at' => $passkey->last_used_at,
+            'created_at' => $passkey->created_at,
+        ];
+    }
+
     protected function verifySecondFactor(User $user, string $code): bool
     {
         if ($this->totp->verify((string) $user->two_factor_secret, $code, 1, null, (string) $user->id)) {
@@ -131,12 +250,13 @@ class AuthController extends Controller
     public function me(Request $request): JsonResponse
     {
         $user = $request->user();
-        $user->loadCount('tokens');
+        $user->loadCount(['tokens', 'passkeys']);
 
         return response()->json(['data' => [
             'user' => array_merge($user->toArray(), [
                 'two_factor_enabled' => $user->hasTwoFactorEnabled(),
                 'tokens_count' => $user->tokens_count,
+                'passkeys_count' => $user->passkeys_count,
             ]),
             'settings' => $this->settings->publicSettings(),
         ]]);

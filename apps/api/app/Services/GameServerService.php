@@ -765,7 +765,17 @@ class GameServerService
             $server->update($update);
         } catch (AgentException $e) {
             if ($e->status === 404) {
-                $server->update(['status' => 'error', 'last_error' => 'Container missing; run reinstall.', 'last_status_at' => now()]);
+                // Do not overwrite the real install failure reason when a failed provision
+                // already cleaned up the broken container.
+                $preserveError = $server->install_status === 'failed'
+                    && is_string($server->last_error)
+                    && trim($server->last_error) !== '';
+
+                $server->update([
+                    'status' => 'error',
+                    'last_error' => $preserveError ? $server->last_error : 'Container missing; run reinstall.',
+                    'last_status_at' => now(),
+                ]);
             }
         }
     }

@@ -49,9 +49,25 @@ class SettingsController extends Controller
             'telegram_bot_token' => ['sometimes', 'nullable', 'string', 'max:255', 'regex:/^\d{1,20}:[A-Za-z0-9_-]{8,200}$/'],
             'telegram_chat_id' => ['sometimes', 'nullable', 'string', 'max:120'],
             'discord_webhook_url' => ['sometimes', 'nullable', 'url:https', 'max:500'],
+            'smtp_host' => ['sometimes', 'nullable', 'string', 'max:255', 'regex:/^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/'],
+            'smtp_port' => ['sometimes', 'integer', 'min:1', 'max:65535'],
+            'smtp_username' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'smtp_password' => ['sometimes', 'nullable', 'string', 'max:1024'],
+            'smtp_encryption' => ['sometimes', 'string', \Illuminate\Validation\Rule::in(['tls', 'ssl', 'none'])],
+            'mail_from_address' => ['sometimes', 'nullable', 'email', 'max:255'],
+            'mail_from_name' => ['sometimes', 'nullable', 'string', 'max:120'],
+            'alert_email_to' => ['sometimes', 'nullable', 'email', 'max:255'],
             'notify_on_deploy_success' => ['sometimes', 'boolean'],
             'notify_on_deploy_failed' => ['sometimes', 'boolean'],
             'notify_on_alerts' => ['sometimes', 'boolean'],
+            'notify_telegram_enabled' => ['sometimes', 'boolean'],
+            'notify_discord_enabled' => ['sometimes', 'boolean'],
+            'notify_webhook_enabled' => ['sometimes', 'boolean'],
+            'notify_email_enabled' => ['sometimes', 'boolean'],
+            'notify_telegram_min_severity' => ['sometimes', 'string', \Illuminate\Validation\Rule::in(['info', 'warning', 'critical'])],
+            'notify_discord_min_severity' => ['sometimes', 'string', \Illuminate\Validation\Rule::in(['info', 'warning', 'critical'])],
+            'notify_webhook_min_severity' => ['sometimes', 'string', \Illuminate\Validation\Rule::in(['info', 'warning', 'critical'])],
+            'notify_email_min_severity' => ['sometimes', 'string', \Illuminate\Validation\Rule::in(['info', 'warning', 'critical'])],
         ]);
         if (isset($data['default_dns_target']) && $data['default_dns_target'] !== null && $data['default_dns_target'] !== '') {
             $target = $data['default_dns_target'];
@@ -75,9 +91,9 @@ class SettingsController extends Controller
                 throw ValidationException::withMessages(['discord_webhook_url' => ['Enter a valid Discord webhook URL (https://discord.com/api/webhooks/...).']]);
             }
         }
-        foreach (['alert_webhook_secret', 'telegram_bot_token', 'discord_webhook_url'] as $secretKey) {
-            if (array_key_exists($secretKey, $data) && $data[$secretKey] === '') {
-                $data[$secretKey] = null;
+        foreach (['alert_webhook_secret', 'telegram_bot_token', 'discord_webhook_url', 'smtp_password', 'smtp_host', 'smtp_username', 'mail_from_address', 'mail_from_name', 'alert_email_to'] as $nullableKey) {
+            if (array_key_exists($nullableKey, $data) && $data[$nullableKey] === '') {
+                $data[$nullableKey] = null;
             }
         }
         $this->settings->setMany($data);
@@ -106,7 +122,7 @@ class SettingsController extends Controller
     public function testNotification(Request $request): JsonResponse
     {
         $data = $request->validate([
-            'channel' => ['required', 'string', \Illuminate\Validation\Rule::in(['telegram', 'discord', 'webhook'])],
+            'channel' => ['required', 'string', \Illuminate\Validation\Rule::in(['telegram', 'discord', 'webhook', 'email'])],
         ]);
         try {
             $this->alerts->testChannel($data['channel']);

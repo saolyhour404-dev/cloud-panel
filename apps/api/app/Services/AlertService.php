@@ -106,15 +106,39 @@ class AlertService
             'telegram' => $this->sendTelegram('test', 'info', $title, $message, true),
             'discord' => $this->sendDiscord('test', 'info', $title, $message, [], true),
             'webhook' => $this->sendGenericWebhook('test', 'info', $title, $message, true),
+            'email' => $this->sendEmail('test', 'info', $title, $message, [], true),
             default => throw new \InvalidArgumentException("Unsupported channel [{$channel}]."),
         };
     }
 
     protected function dispatchChannels(string $type, string $severity, string $title, string $message, array $metadata = []): void
     {
-        $this->sendGenericWebhook($type, $severity, $title, $message, false);
-        $this->sendTelegram($type, $severity, $title, $message, false);
-        $this->sendDiscord($type, $severity, $title, $message, $metadata, false);
+        if ($this->channelAllows('webhook', $severity)) {
+            $this->sendGenericWebhook($type, $severity, $title, $message, false);
+        }
+        if ($this->channelAllows('telegram', $severity)) {
+            $this->sendTelegram($type, $severity, $title, $message, false);
+        }
+        if ($this->channelAllows('discord', $severity)) {
+            $this->sendDiscord($type, $severity, $title, $message, $metadata, false);
+        }
+        if ($this->channelAllows('email', $severity)) {
+            $this->sendEmail($type, $severity, $title, $message, $metadata, false);
+        }
+    }
+
+    /** Per-channel enable switch and minimum severity filter. */
+    protected function channelAllows(string $channel, string $severity): bool
+    {
+        if (! $this->settings->get("notify_{$channel}_enabled", true)) {
+            return false;
+        }
+        $rank = ['info' => 0, 'warning' => 1, 'critical' => 2];
+        $minimum = (string) ($this->settings->get("notify_{$channel}_min_severity", 'info') ?? 'info');
+        $severityRank = $rank[strtolower($severity)] ?? 0;
+        $minimumRank = $rank[$minimum] ?? 0;
+
+        return $severityRank >= $minimumRank;
     }
 
     protected function sendGenericWebhook(string $type, string $severity, string $title, string $message, bool $strict): void
@@ -279,6 +303,86 @@ class AlertService
         } catch (Throwable $e) {
             $safeError = $this->redact($e->getMessage(), [$url]);
             Log::warning('Discord notification failed', ['error' => $safeError]);
+            if ($strict) {
+                throw new \App\Exceptions\OperationException($safeError);
+            }
+        }
+    }
+
+    protected function sendEmail(string $type, string $severity, string $title, string $message, array $metadata, bool $strict): void
+    {
+        $host = trim((string) ($this->settings->get('smtp_host') ?? ''));
+        $to = trim((string) ($this->settings->get('alert_email_to') ?? ''));
+        if ($host === '' || $to === '') {
+            if ($strict) {
+                throw new \App\Exceptions\OperationException('Save the SMTP host and recipient email address first.');
+            }
+
+            return;
+        }
+        if (! filter_var($to, FILTER_VALIDATE_EMAIL)) {
+            if ($strict) {
+                throw new \App\Exceptions\OperationException('The recipient email address is invalid.');
+            }
+
+            return;
+        }
+
+        $port = (int) ($this->settings->get('smtp_port') ?: 587);
+        $encryption = strtolower((string) ($this->settings->get('smtp_encryption') ?: 'tls'));
+        if (! in_array($encryption, ['tls', 'ssl', 'none'], true)) {
+            $encryption = 'tls';
+        }
+        $username = trim((string) ($this->settings->get('smtp_username') ?? ''));
+        $password = (string) ($this->settings->get('smtp_password') ?? '');
+        $panelName = (string) ($this->settings->get('panel_name') ?: 'Cloud Panel');
+        $appHost = (string) (parse_url((string) config('app.url'), PHP_URL_HOST) ?: 'localhost');
+        $fromAddress = trim((string) ($this->settings->get('mail_from_address') ?? ''));
+        if ($fromAddress === '' || ! filter_var($fromAddress, FILTER_VALIDATE_EMAIL)) {
+            $fromAddress = filter_var($username, FILTER_VALIDATE_EMAIL) ? $username : 'noreply@'.$appHost;
+        }
+        $fromName = trim((string) ($this->settings->get('mail_from_name') ?? '')) ?: $panelName;
+
+        try {
+            $scheme = match ($encryption) {
+                'ssl' => 'smtps',
+                'none' => 'smtp',
+                default => 'smtp',
+            };
+            config([
+                'mail.default' => 'smtp',
+                'mail.mailers.smtp' => [
+                    'transport' => 'smtp',
+                    'scheme' => $scheme,
+                    'host' => $host,
+                    'port' => $port,
+                    'username' => $username !== '' ? $username : null,
+                    'password' => $password !== '' ? $password : null,
+                    'timeout' => 10,
+                    'local_domain' => $appHost,
+                    'auto_tls' => $encryption === 'tls',
+                ],
+                'mail.from' => ['address' => $fromAddress, 'name' => $fromName],
+            ]);
+            \Illuminate\Support\Facades\Mail::purge('smtp');
+
+            $lines = [$title, '', $message, '', "Type: {$type}", "Severity: {$severity}", 'Time: '.now()->toDateTimeString()];
+            foreach ($metadata as $key => $value) {
+                if (is_scalar($value)) {
+                    $lines[] = ucfirst(str_replace('_', ' ', (string) $key)).': '.$value;
+                }
+            }
+            \Illuminate\Support\Facades\Mail::mailer('smtp')->raw(
+                implode("\n", $lines),
+                function ($mail) use ($to, $fromAddress, $fromName, $panelName, $severity, $title) {
+                    $mail->from($fromAddress, $fromName)
+                        ->to($to)
+                        ->subject("[{$panelName}] [{$severity}] {$title}");
+                },
+            );
+        } catch (Throwable $e) {
+            $safeError = $this->redact($e->getMessage(), [$password, $username]);
+            Log::warning('Email notification failed', ['error' => $safeError]);
             if ($strict) {
                 throw new \App\Exceptions\OperationException($safeError);
             }

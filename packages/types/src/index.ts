@@ -33,6 +33,17 @@ export type User = {
   email: string;
   is_admin: boolean;
   two_factor_enabled: boolean;
+  passkeys_count?: number;
+  created_at: ISODate;
+};
+
+export type Passkey = {
+  id: number;
+  name: string;
+  aaguid: string | null;
+  transports: string[] | null;
+  sign_count: number;
+  last_used_at: ISODate | null;
   created_at: ISODate;
 };
 
@@ -896,9 +907,26 @@ export type ServerSettings = {
   telegram_bot_token_set?: boolean;
   telegram_chat_id?: string | null;
   discord_webhook_set?: boolean;
+  smtp_host?: string | null;
+  smtp_port?: number;
+  smtp_username?: string | null;
+  smtp_password_set?: boolean;
+  smtp_encryption?: 'tls' | 'ssl' | 'none';
+  mail_from_address?: string | null;
+  mail_from_name?: string | null;
+  alert_email_to?: string | null;
+  email_configured?: boolean;
   notify_on_deploy_success?: boolean;
   notify_on_deploy_failed?: boolean;
   notify_on_alerts?: boolean;
+  notify_telegram_enabled?: boolean;
+  notify_discord_enabled?: boolean;
+  notify_webhook_enabled?: boolean;
+  notify_email_enabled?: boolean;
+  notify_telegram_min_severity?: 'info' | 'warning' | 'critical';
+  notify_discord_min_severity?: 'info' | 'warning' | 'critical';
+  notify_webhook_min_severity?: 'info' | 'warning' | 'critical';
+  notify_email_min_severity?: 'info' | 'warning' | 'critical';
   acme_email: string | null;
   traefik_network: string;
   docker_socket_proxy: boolean;
@@ -944,6 +972,45 @@ export type AgentContainer = {
 export type DeployHookInfo = {
   enabled: boolean;
   url: string | null;
+  webhook_secret?: string | null;
+  deployment_method?: string;
+  auto_deploy?: boolean;
+  repo_branch?: string | null;
+  github_url?: string;
+  gitlab_url?: string;
+  generic_url?: string;
+};
+
+export type FirewallRule = {
+  id: string;
+  to: string;
+  action: string;
+  direction: string;
+  from: string;
+  raw: string;
+};
+
+export type FirewallStatus = {
+  managed: boolean;
+  backend: 'ufw' | 'firewalld' | 'none';
+  active: boolean;
+  rules: FirewallRule[];
+  raw: string;
+  message?: string;
+};
+
+export type Fail2banJail = {
+  name: string;
+  currently_banned: number;
+  total_banned: number;
+  banned_ips: string[];
+};
+
+export type Fail2banStatus = {
+  installed: boolean;
+  running: boolean;
+  jails: Fail2banJail[];
+  message?: string;
 };
 
 export type EnvGroupVariable = {

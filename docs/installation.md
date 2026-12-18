@@ -10,7 +10,7 @@ Default address after installation: **`https://<server-ip>:<random-port>`** — 
 
 ```bash
 # From a hosted copy of this repository:
-curl -fsSL <your-raw-url>/install.sh | sudo bash -s -- --repo <your-repo-url>
+curl -fsSL https://raw.githubusercontent.com/saolyhour404-dev/cloud-panel/main/install.sh | sudo bash
 ```
 
 Or, from an existing checkout:
@@ -171,7 +171,7 @@ See [VPS Preparation](vps-preparation.md). Short version:
 
 ```bash
 sudo bash infrastructure/cloud-init/install-agent.sh \
-  --panel-repo <repo-url> \
+  --panel-repo https://github.com/saolyhour404-dev/cloud-panel.git \
   --agent-url http://<private-node-ip>:9090 \
   --token "<per-node token>"
 ```

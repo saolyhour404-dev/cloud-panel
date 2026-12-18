@@ -309,9 +309,9 @@ class AgentClient
         return $this->request('GET', '/v1/system/disk', timeout: $timeout);
     }
 
-    public function pruneSystem(bool $all = false, int $timeout = 300): array
+    public function pruneSystem(bool $all = false, bool $volumes = false, int $timeout = 300): array
     {
-        return $this->request('POST', '/v1/system/prune', json: ['all' => $all], timeout: $timeout);
+        return $this->request('POST', '/v1/system/prune', json: ['all' => $all, 'volumes' => $volumes], timeout: $timeout);
     }
 
     /**
@@ -332,6 +332,36 @@ class AgentClient
     public function firewallRevoke(array $ports, int $timeout = 60): array
     {
         return $this->request('POST', '/v1/firewall/revoke', json: ['ports' => $ports], timeout: $timeout);
+    }
+
+    public function firewallStatus(int $timeout = 60): array
+    {
+        return $this->request('GET', '/v1/firewall/status', timeout: $timeout);
+    }
+
+    public function firewallAddRule(array $rule, int $timeout = 60): array
+    {
+        return $this->request('POST', '/v1/firewall/rules', json: $rule, timeout: $timeout);
+    }
+
+    public function firewallDeleteRule(string $rule, int $timeout = 60): array
+    {
+        return $this->request('DELETE', '/v1/firewall/rules/'.rawurlencode($rule), timeout: $timeout);
+    }
+
+    public function fail2banStatus(int $timeout = 60): array
+    {
+        return $this->request('GET', '/v1/fail2ban/status', timeout: $timeout);
+    }
+
+    public function fail2banUnban(string $jail, string $ip, int $timeout = 60): array
+    {
+        return $this->request('POST', '/v1/fail2ban/unban', json: ['jail' => $jail, 'ip' => $ip], timeout: $timeout);
+    }
+
+    public function fail2banAction(string $action, int $timeout = 60): array
+    {
+        return $this->request('POST', '/v1/fail2ban/action', json: ['action' => $action], timeout: $timeout);
     }
 
     public function runContainer(array $spec, int $timeout = 600): array

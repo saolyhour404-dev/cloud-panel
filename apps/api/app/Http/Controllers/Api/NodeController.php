@@ -491,18 +491,121 @@ class NodeController extends Controller
     public function prune(Request $request, Node $node): JsonResponse
     {
         $all = $request->boolean('all', false);
+        $volumes = $request->boolean('volumes', false);
         try {
-            $result = \App\Services\Agent\AgentClient::for($node)->pruneSystem($all);
+            $result = \App\Services\Agent\AgentClient::for($node)->pruneSystem($all, $volumes);
         } catch (AgentException $e) {
             return response()->json(['message' => 'Docker cleanup failed on this node: '.$e->getMessage()], 502);
         }
-        $mb = round(((int) ($result['reclaimed_bytes'] ?? 0)) / 1048576, 1);
+        $mb = round(((int) ($result['reclaimed_bytes'] ?? 0)) / 1048576, 2);
         ActivityLogger::log('node.pruned', "Pruned Docker images & cache on {$node->name} ({$mb} MB reclaimed)", $node, $result);
+        $volumesText = $volumes ? ', '.($result['volumes_deleted'] ?? 0).' unused volumes removed' : '';
 
         return response()->json([
             'data' => $result,
-            'message' => "Cleanup complete on {$node->name}: reclaimed {$mb} MB (".($result['images_deleted'] ?? 0).' images, '.($result['containers_deleted'] ?? 0).' stopped containers removed).',
+            'message' => "Cleanup complete on {$node->name}: reclaimed {$mb} MB (".($result['images_deleted'] ?? 0).' images, '.($result['containers_deleted'] ?? 0).' stopped containers removed'.$volumesText.').',
         ]);
+    }
+
+    public function firewall(Node $node): JsonResponse
+    {
+        try {
+            $status = \App\Services\Agent\AgentClient::for($node)->firewallStatus();
+        } catch (AgentException $e) {
+            return response()->json(['message' => 'Unable to read host firewall status: '.$e->getMessage()], 502);
+        }
+
+        return response()->json(['data' => $status]);
+    }
+
+    public function firewallRule(Request $request, Node $node): JsonResponse
+    {
+        $data = $request->validate([
+            'action' => ['required', 'string', Rule::in(['allow', 'deny'])],
+            'port' => ['required', 'integer', 'min:1', 'max:65535'],
+            'protocol' => ['sometimes', 'string', Rule::in(['tcp', 'udp'])],
+            'from' => ['sometimes', 'nullable', 'string', 'max:64'],
+        ]);
+        $from = isset($data['from']) ? trim((string) $data['from']) : null;
+        if ($from !== null && $from !== '') {
+            $parts = explode('/', $from, 2);
+            if (! filter_var($parts[0], FILTER_VALIDATE_IP)) {
+                throw ValidationException::withMessages(['from' => ['Enter a valid IP address or CIDR subnet.']]);
+            }
+            if (isset($parts[1]) && (! ctype_digit($parts[1]) || (int) $parts[1] > (str_contains($parts[0], ':') ? 128 : 32))) {
+                throw ValidationException::withMessages(['from' => ['Enter a valid IP address or CIDR subnet.']]);
+            }
+        }
+        try {
+            $result = \App\Services\Agent\AgentClient::for($node)->firewallAddRule([
+                'action' => $data['action'],
+                'port' => (int) $data['port'],
+                'protocol' => $data['protocol'] ?? 'tcp',
+                'from' => $from ?: null,
+            ]);
+        } catch (AgentException $e) {
+            return response()->json(['message' => 'Could not update host firewall: '.$e->getMessage()], 502);
+        }
+        ActivityLogger::log('node.firewall_rule_added', "Firewall rule {$data['action']} ".($data['port'] ?? '').'/'.($data['protocol'] ?? 'tcp')." added on {$node->name}", $node, $result);
+
+        return response()->json(['data' => $result, 'message' => 'Firewall rule applied.']);
+    }
+
+    public function firewallDeleteRule(Request $request, Node $node): JsonResponse
+    {
+        $data = $request->validate([
+            'rule' => ['required', 'string', 'max:20', 'regex:/^([0-9]{1,4}|[0-9]{1,5}\/(tcp|udp))$/'],
+        ]);
+        try {
+            $result = \App\Services\Agent\AgentClient::for($node)->firewallDeleteRule($data['rule']);
+        } catch (AgentException $e) {
+            return response()->json(['message' => 'Could not delete host firewall rule: '.$e->getMessage()], 502);
+        }
+        ActivityLogger::log('node.firewall_rule_deleted', "Firewall rule {$data['rule']} deleted on {$node->name}", $node, $result);
+
+        return response()->json(['data' => $result, 'message' => 'Firewall rule deleted.']);
+    }
+
+    public function fail2ban(Node $node): JsonResponse
+    {
+        try {
+            $status = \App\Services\Agent\AgentClient::for($node)->fail2banStatus();
+        } catch (AgentException $e) {
+            return response()->json(['message' => 'Unable to read fail2ban status: '.$e->getMessage()], 502);
+        }
+
+        return response()->json(['data' => $status]);
+    }
+
+    public function fail2banUnban(Request $request, Node $node): JsonResponse
+    {
+        $data = $request->validate([
+            'jail' => ['required', 'string', 'max:64', 'regex:/^[A-Za-z0-9_.-]+$/'],
+            'ip' => ['required', 'string', 'max:64', 'ip'],
+        ]);
+        try {
+            $result = \App\Services\Agent\AgentClient::for($node)->fail2banUnban($data['jail'], $data['ip']);
+        } catch (AgentException $e) {
+            return response()->json(['message' => 'Could not unban IP: '.$e->getMessage()], 502);
+        }
+        ActivityLogger::log('node.fail2ban_unban', "Unbanned {$data['ip']} from fail2ban jail {$data['jail']} on {$node->name}", $node, $result);
+
+        return response()->json(['data' => $result, 'message' => "Unbanned {$data['ip']} from {$data['jail']}."]);
+    }
+
+    public function fail2banAction(Request $request, Node $node): JsonResponse
+    {
+        $data = $request->validate([
+            'action' => ['required', 'string', Rule::in(['start', 'stop', 'restart'])],
+        ]);
+        try {
+            $result = \App\Services\Agent\AgentClient::for($node)->fail2banAction($data['action']);
+        } catch (AgentException $e) {
+            return response()->json(['message' => 'Could not change fail2ban state: '.$e->getMessage()], 502);
+        }
+        ActivityLogger::log('node.fail2ban_action', "fail2ban {$data['action']} on {$node->name}", $node, $result);
+
+        return response()->json(['data' => $result, 'message' => "fail2ban {$data['action']} completed."]);
     }
 
     protected function posixShellArg(string $value): string

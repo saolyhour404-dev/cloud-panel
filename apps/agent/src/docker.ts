@@ -750,16 +750,18 @@ export class DockerService {
    * Prune unused Docker images, stopped containers, and build cache to reclaim
    * VPS disk space safely (never removes named volumes or running containers).
    */
-  async pruneSystem(all = false): Promise<{
+  async pruneSystem(all = false, volumes = false): Promise<{
     reclaimed_bytes: number;
     images_deleted: number;
     containers_deleted: number;
     builder_reclaimed_bytes: number;
+    volumes_deleted: number;
   }> {
     let reclaimed = 0;
     let imagesDeleted = 0;
     let containersDeleted = 0;
     let builderReclaimed = 0;
+    let volumesDeleted = 0;
 
     try {
       const cRes = (await this.docker.pruneContainers()) as { ContainersDeleted?: string[] | null; SpaceReclaimed?: number };
@@ -792,11 +794,22 @@ export class DockerService {
       // docker CLI may not be installed inside minimal agent image; image/container prune still succeeded
     }
 
+    if (volumes) {
+      try {
+        const vRes = (await this.docker.pruneVolumes()) as { VolumesDeleted?: string[] | null; SpaceReclaimed?: number };
+        volumesDeleted = Array.isArray(vRes?.VolumesDeleted) ? vRes.VolumesDeleted.length : 0;
+        reclaimed += Number(vRes?.SpaceReclaimed || 0);
+      } catch {
+        // ignore if volume prune is unavailable
+      }
+    }
+
     return {
       reclaimed_bytes: reclaimed,
       images_deleted: imagesDeleted,
       containers_deleted: containersDeleted,
       builder_reclaimed_bytes: builderReclaimed,
+      volumes_deleted: volumesDeleted,
     };
   }
 

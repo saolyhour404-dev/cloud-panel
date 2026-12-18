@@ -18,17 +18,12 @@ RUN pnpm --filter dashboard build
 FROM node:22-alpine AS runtime
 RUN apk add --no-cache curl tini
 WORKDIR /repo
-ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1
-COPY --from=build /repo/package.json ./package.json
-COPY --from=build /repo/pnpm-workspace.yaml ./pnpm-workspace.yaml
-COPY --from=build /repo/node_modules ./node_modules
-COPY --from=build /repo/packages ./packages
-COPY --from=build /repo/apps/dashboard/package.json ./apps/dashboard/package.json
-COPY --from=build /repo/apps/dashboard/node_modules ./apps/dashboard/node_modules
-COPY --from=build /repo/apps/dashboard/.next ./apps/dashboard/.next
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 HOSTNAME=0.0.0.0 PORT=3000
+# Only ship the traced standalone server + static assets + public files.
+# This keeps the runtime image small and avoids exporting the full node_modules tree.
+COPY --from=build /repo/apps/dashboard/.next/standalone ./
+COPY --from=build /repo/apps/dashboard/.next/static ./apps/dashboard/.next/static
 COPY --from=build /repo/apps/dashboard/public ./apps/dashboard/public
-COPY --from=build /repo/apps/dashboard/next.config.ts ./apps/dashboard/next.config.ts
-WORKDIR /repo/apps/dashboard
 EXPOSE 3000
 ENTRYPOINT ["/sbin/tini", "--"]
-CMD ["node", "node_modules/next/dist/bin/next", "start", "-p", "3000", "-H", "0.0.0.0"]
+CMD ["node", "apps/dashboard/server.js"]

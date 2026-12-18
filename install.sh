@@ -18,10 +18,10 @@
 #
 # Usage:
 #   sudo bash install.sh
-#   curl -fsSL <raw-install.sh-url> | sudo bash -s -- --repo <git-url>
+#   curl -fsSL https://raw.githubusercontent.com/saolyhour404-dev/cloud-panel/main/install.sh | sudo bash
 #
 # Options:
-#   --repo URL             Git repository URL (needed when not run inside a checkout)
+#   --repo URL             Git repository URL (default: https://github.com/saolyhour404-dev/cloud-panel.git)
 #   --branch NAME          Git branch to clone (default: main)
 #   --dir DIR              Clone directory (default: /opt/cloud-panel)
 #   --domain HOST          Optional custom panel hostname (e.g. panel.example.com);
@@ -46,7 +46,7 @@
 # ============================================================================
 set -euo pipefail
 
-ARG_REPO="${CP_REPO_URL:-}"
+ARG_REPO="${CP_REPO_URL:-https://github.com/saolyhour404-dev/cloud-panel.git}"
 ARG_BRANCH="${CP_BRANCH:-main}"
 ARG_DIR="${CP_INSTALL_DIR:-/opt/cloud-panel}"
 ARG_DOMAIN="${CP_DOMAIN:-}"
@@ -68,10 +68,10 @@ Cloud Panel — one-command installer for Ubuntu 22.04/24.04 LTS (Debian 12+)
 
 Usage:
   sudo bash install.sh
-  curl -fsSL <raw-install.sh-url> | sudo bash -s -- --repo <git-url>
+  curl -fsSL https://raw.githubusercontent.com/saolyhour404-dev/cloud-panel/main/install.sh | sudo bash
 
 Options:
-  --repo URL             Git repository URL (when not run inside a checkout)
+  --repo URL             Git repository URL (default: https://github.com/saolyhour404-dev/cloud-panel.git)
   --branch NAME          Git branch to clone (default: main)
   --dir DIR              Clone directory (default: /opt/cloud-panel)
   --domain HOST          Optional custom panel hostname (default: direct https://<ip>:<port>)
@@ -130,7 +130,7 @@ trap 'rc=$?; if [ "$rc" -ne 0 ]; then printf "\n%serror:%s Installation failed (
 # Basic checks
 # ---------------------------------------------------------------------------
 if [ "$(id -u)" -ne 0 ]; then
-  die "Run as root: sudo bash install.sh  (or: curl -fsSL <script-url> | sudo bash -s -- --repo <git-url>)"
+  die "Run as root: sudo bash install.sh  (or: curl -fsSL https://raw.githubusercontent.com/saolyhour404-dev/cloud-panel/main/install.sh | sudo bash)"
 fi
 
 if [ "${CP_SKIP_OS_CHECK:-0}" != "1" ]; then
@@ -377,7 +377,7 @@ resolve_source() {
   fi
 
   if [ -z "$ARG_REPO" ]; then
-    die "No Cloud Panel checkout found here. Run this script from the repository, or pass --repo <git-url> (e.g. curl ... | sudo bash -s -- --repo <git-url>)."
+    die "No Cloud Panel checkout found here. Run this script from the repository, or pass --repo <git-url> (default: https://github.com/saolyhour404-dev/cloud-panel.git)."
   fi
 
   APP_DIR="$ARG_DIR"

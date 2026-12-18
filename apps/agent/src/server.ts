@@ -447,7 +447,8 @@ export function createApp(deps: AppDependencies) {
     '/v1/system/prune',
     asyncRoute(async (req, res) => {
       const all = Boolean(req.body?.all);
-      const result = await dockerService.pruneSystem(all);
+      const volumes = Boolean(req.body?.volumes);
+      const result = await dockerService.pruneSystem(all, volumes);
       res.json({ data: result });
     }),
   );
@@ -520,6 +521,58 @@ export function createApp(deps: AppDependencies) {
     asyncRoute(async (req, res) => {
       const body = firewallPortsSchema.parse(req.body);
       res.json({ data: await firewallService.revoke(body.ports) });
+    }),
+  );
+
+  app.get(
+    '/v1/firewall/status',
+    asyncRoute(async (_req, res) => {
+      res.json({ data: await firewallService.status() });
+    }),
+  );
+
+  app.post(
+    '/v1/firewall/rules',
+    asyncRoute(async (req, res) => {
+      const body = z
+        .object({
+          action: z.enum(['allow', 'deny']),
+          port: z.number().int().min(1).max(65535),
+          protocol: z.enum(['tcp', 'udp']).optional(),
+          from: z.string().max(64).nullable().optional(),
+        })
+        .parse(req.body);
+      res.json({ data: await firewallService.addRule(body) });
+    }),
+  );
+
+  app.delete(
+    '/v1/firewall/rules/:rule',
+    asyncRoute(async (req, res) => {
+      res.json({ data: await firewallService.deleteRule(param(req, 'rule')) });
+    }),
+  );
+
+  app.get(
+    '/v1/fail2ban/status',
+    asyncRoute(async (_req, res) => {
+      res.json({ data: await firewallService.fail2banStatus() });
+    }),
+  );
+
+  app.post(
+    '/v1/fail2ban/unban',
+    asyncRoute(async (req, res) => {
+      const body = z.object({ jail: z.string().min(1).max(64), ip: z.string().min(2).max(64) }).parse(req.body);
+      res.json({ data: await firewallService.fail2banUnban(body.jail, body.ip) });
+    }),
+  );
+
+  app.post(
+    '/v1/fail2ban/action',
+    asyncRoute(async (req, res) => {
+      const body = z.object({ action: z.enum(['start', 'stop', 'restart']) }).parse(req.body);
+      res.json({ data: await firewallService.fail2banAction(body.action) });
     }),
   );
 

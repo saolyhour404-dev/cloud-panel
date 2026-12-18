@@ -14,6 +14,7 @@ class SettingsService
         'alert_webhook_secret',
         'telegram_bot_token',
         'discord_webhook_url',
+        'smtp_password',
     ];
 
     /** @return array<string, mixed> */
@@ -41,9 +42,25 @@ class SettingsService
             'telegram_bot_token' => null,
             'telegram_chat_id' => null,
             'discord_webhook_url' => null,
+            'smtp_host' => null,
+            'smtp_port' => 587,
+            'smtp_username' => null,
+            'smtp_password' => null,
+            'smtp_encryption' => 'tls',
+            'mail_from_address' => null,
+            'mail_from_name' => null,
+            'alert_email_to' => null,
             'notify_on_deploy_success' => true,
             'notify_on_deploy_failed' => true,
             'notify_on_alerts' => true,
+            'notify_telegram_enabled' => true,
+            'notify_discord_enabled' => true,
+            'notify_webhook_enabled' => true,
+            'notify_email_enabled' => true,
+            'notify_telegram_min_severity' => 'info',
+            'notify_discord_min_severity' => 'info',
+            'notify_webhook_min_severity' => 'info',
+            'notify_email_min_severity' => 'info',
         ];
     }
 
@@ -104,7 +121,9 @@ class SettingsService
         $all['alert_webhook_secret_set'] = ! empty($all['alert_webhook_secret']);
         $all['telegram_bot_token_set'] = ! empty($all['telegram_bot_token']);
         $all['discord_webhook_set'] = ! empty($all['discord_webhook_url']);
-        unset($all['alert_webhook_secret'], $all['telegram_bot_token'], $all['discord_webhook_url']);
+        $all['smtp_password_set'] = ! empty($all['smtp_password']);
+        $all['email_configured'] = ! empty($all['smtp_host']) && ! empty($all['alert_email_to']);
+        unset($all['alert_webhook_secret'], $all['telegram_bot_token'], $all['discord_webhook_url'], $all['smtp_password']);
 
         return $all;
     }

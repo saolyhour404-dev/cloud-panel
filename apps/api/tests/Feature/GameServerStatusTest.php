@@ -133,4 +133,51 @@ class GameServerStatusTest extends TestCase
             ->assertJsonPath('data.status', 'installing');
         \Illuminate\Support\Facades\Queue::assertPushed(\App\Jobs\ProvisionGameServerJob::class);
     }
+
+    public function test_refresh_status_preserves_install_failure_error_when_container_is_missing(): void
+    {
+        $this->seed(GameTemplateSeeder::class);
+        Http::fake([
+            '*/status*' => Http::response(['message' => 'Container not found'], 404),
+        ]);
+        $node = $this->node();
+        $template = GameTemplate::where('slug', 'minecraft-java')->firstOrFail();
+
+        $server = GameServer::create([
+            'name' => 'Failed MC', 'node_id' => $node->id, 'game_template_id' => $template->id,
+            'container_name' => 'cp-game-failed', 'image' => 'itzg/minecraft-server:java25', 'version' => 'LATEST',
+            'status' => 'error', 'install_status' => 'failed',
+            'last_error' => 'Game server container exited during install (exit code 1): EULA not accepted',
+            'port' => 25565, 'host_port' => 25565,
+        ]);
+
+        app(GameServerService::class)->refreshStatus($server);
+
+        $server->refresh();
+        $this->assertSame('error', $server->status);
+        $this->assertSame('Game server container exited during install (exit code 1): EULA not accepted', $server->last_error);
+    }
+
+    public function test_refresh_status_marks_installed_server_container_missing_on_404(): void
+    {
+        $this->seed(GameTemplateSeeder::class);
+        Http::fake([
+            '*/status*' => Http::response(['message' => 'Container not found'], 404),
+        ]);
+        $node = $this->node();
+        $template = GameTemplate::where('slug', 'minecraft-java')->firstOrFail();
+
+        $server = GameServer::create([
+            'name' => 'Missing MC', 'node_id' => $node->id, 'game_template_id' => $template->id,
+            'container_name' => 'cp-game-missing', 'image' => 'itzg/minecraft-server:java25', 'version' => 'LATEST',
+            'status' => 'running', 'install_status' => 'installed',
+            'port' => 25565, 'host_port' => 25565,
+        ]);
+
+        app(GameServerService::class)->refreshStatus($server);
+
+        $server->refresh();
+        $this->assertSame('error', $server->status);
+        $this->assertSame('Container missing; run reinstall.', $server->last_error);
+    }
 }

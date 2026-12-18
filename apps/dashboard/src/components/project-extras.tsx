@@ -50,7 +50,7 @@ export function DeployHookCard({ projectId }: { projectId: string }) {
           ) : null}
         </div>
       </CardHeader>
-      <CardContent>
+      <CardContent className="space-y-5">
         {hook?.enabled && hook.url ? (
           <div className="space-y-2.5">
             <div className="flex items-center gap-2 rounded-xl border border-border bg-surface-2/70 px-3 py-2">
@@ -64,6 +64,58 @@ export function DeployHookCard({ projectId }: { projectId: string }) {
         ) : (
           <p className="text-xs text-muted-foreground">Deploy hook is currently disabled. Generate a secret URL to enable external CI/CD triggers.</p>
         )}
+
+        {hook?.webhook_secret ? (
+          <div className="space-y-3 border-t border-border pt-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-[13px] font-medium">Automatic push webhooks</p>
+              <Badge variant="outline" className="font-mono text-[10.5px]">{hook.deployment_method || 'zip'}</Badge>
+              <Badge variant={hook.auto_deploy ? 'success' : 'secondary'} className="text-[10.5px]">{hook.auto_deploy ? 'Auto-deploy on' : 'Auto-deploy off'}</Badge>
+              {hook.repo_branch ? <Badge variant="outline" className="text-[10.5px]">Branch: {hook.repo_branch}</Badge> : null}
+            </div>
+            {!hook.auto_deploy ? <p className="text-xs text-muted-foreground">Enable auto-deploy in project settings to let these webhooks trigger deployments.</p> : null}
+            {hook.deployment_method === 'gitlab' || hook.deployment_method === 'git' ? hook.gitlab_url ? (
+              <div className="space-y-1.5">
+                <p className="text-xs font-medium text-foreground">GitLab push webhook</p>
+                <div className="flex items-center gap-2 rounded-xl border border-border bg-surface-2/70 px-3 py-2">
+                  <code className="min-w-0 flex-1 truncate font-mono text-[11.5px]">{hook.gitlab_url}</code>
+                  <CopyButton value={hook.gitlab_url} label="Copy URL" size="sm" variant="secondary" />
+                </div>
+                <div className="flex items-center gap-2 rounded-xl border border-border bg-surface-2/70 px-3 py-2">
+                  <span className="shrink-0 text-[11px] text-muted-foreground">Secret token</span>
+                  <code className="min-w-0 flex-1 truncate font-mono text-[11.5px]">{hook.webhook_secret}</code>
+                  <CopyButton value={hook.webhook_secret} label="Copy secret" size="sm" variant="secondary" />
+                </div>
+                <p className="text-[11.5px] leading-relaxed text-muted-foreground">GitLab project → Settings → Webhooks: paste the URL and secret token, select <span className="font-medium text-foreground">Push events</span>. Pushes to <code className="font-mono">{hook.repo_branch || 'main'}</code> deploy automatically.</p>
+              </div>
+            ) : null : null}
+            {hook.deployment_method === 'github' && hook.github_url ? (
+              <div className="space-y-1.5">
+                <p className="text-xs font-medium text-foreground">GitHub push webhook</p>
+                <div className="flex items-center gap-2 rounded-xl border border-border bg-surface-2/70 px-3 py-2">
+                  <code className="min-w-0 flex-1 truncate font-mono text-[11.5px]">{hook.github_url}</code>
+                  <CopyButton value={hook.github_url} label="Copy URL" size="sm" variant="secondary" />
+                </div>
+                <div className="flex items-center gap-2 rounded-xl border border-border bg-surface-2/70 px-3 py-2">
+                  <span className="shrink-0 text-[11px] text-muted-foreground">Secret</span>
+                  <code className="min-w-0 flex-1 truncate font-mono text-[11.5px]">{hook.webhook_secret}</code>
+                  <CopyButton value={hook.webhook_secret} label="Copy secret" size="sm" variant="secondary" />
+                </div>
+                <p className="text-[11.5px] leading-relaxed text-muted-foreground">GitHub repository → Settings → Webhooks: payload URL, content type <code className="font-mono">application/json</code>, paste the secret. Pushes to <code className="font-mono">{hook.repo_branch || 'main'}</code> deploy automatically.</p>
+              </div>
+            ) : null}
+            {hook.generic_url ? (
+              <div className="space-y-1.5">
+                <p className="text-xs font-medium text-foreground">Generic signed webhook</p>
+                <div className="flex items-center gap-2 rounded-xl border border-border bg-surface-2/70 px-3 py-2">
+                  <code className="min-w-0 flex-1 truncate font-mono text-[11.5px]">{hook.generic_url}</code>
+                  <CopyButton value={hook.generic_url} label="Copy URL" size="sm" variant="secondary" />
+                </div>
+                <p className="text-[11.5px] leading-relaxed text-muted-foreground">POST any JSON body (optional <code className="font-mono">ref</code>/<code className="font-mono">branch</code>) and sign the raw body with HMAC-SHA256 using the secret above in the <code className="font-mono">X-Cloud-Panel-Signature: sha256=&lt;hex&gt;</code> header.</p>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
       </CardContent>
     </Card>
   );

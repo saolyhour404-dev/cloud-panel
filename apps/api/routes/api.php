@@ -40,6 +40,8 @@ Route::get('/health', fn () => response()->json(['data' => [
 ]]));
 
 Route::post('/webhooks/github/{project}', [WebhookController::class, 'github'])->middleware('throttle:60,1');
+Route::post('/webhooks/gitlab/{project}', [WebhookController::class, 'gitlab'])->middleware('throttle:60,1');
+Route::post('/webhooks/generic/{project}', [WebhookController::class, 'generic'])->middleware('throttle:60,1');
 Route::post('/webhooks/deploy/{token}', [WebhookController::class, 'deployHook'])->where('token', '[A-Za-z0-9]{32,80}')->middleware('throttle:60,1');
 Route::get('/nodes/install.sh', [NodeController::class, 'installScript']);
 Route::get('/nodes/join/{token}', [NodeController::class, 'joinScript'])->where('token', '[A-Za-z0-9]{32,128}')->middleware('throttle:30,1');
@@ -49,6 +51,8 @@ Route::post('/nodes/register', [NodeController::class, 'register'])->middleware(
 Route::prefix('auth')->group(function () {
     Route::post('/login', [AuthController::class, 'login']);
     Route::post('/two-factor-challenge', [AuthController::class, 'twoFactorChallenge']);
+    Route::post('/passkeys/login/options', [AuthController::class, 'passkeyLoginOptions'])->middleware('throttle:30,1');
+    Route::post('/passkeys/login', [AuthController::class, 'passkeyLogin']);
 });
 
 /*
@@ -66,6 +70,10 @@ Route::middleware(['auth:sanctum', 'admin'])->group(function () {
     Route::post('/auth/two-factor/disable', [AuthController::class, 'disableTwoFactor'])->middleware('throttle:10,1');
     Route::get('/auth/sessions', [AuthController::class, 'sessions']);
     Route::delete('/auth/sessions/{session}', [AuthController::class, 'destroySession']);
+    Route::get('/auth/passkeys', [AuthController::class, 'passkeys']);
+    Route::post('/auth/passkeys/register/options', [AuthController::class, 'passkeyRegisterOptions'])->middleware('throttle:10,1');
+    Route::post('/auth/passkeys/register', [AuthController::class, 'passkeyRegister'])->middleware('throttle:10,1');
+    Route::delete('/auth/passkeys/{passkey}', [AuthController::class, 'destroyPasskey'])->whereNumber('passkey');
     Route::get('/tokens', [AuthController::class, 'tokens']);
     Route::post('/tokens', [AuthController::class, 'createToken']);
     Route::delete('/tokens/{token}', [AuthController::class, 'destroyToken'])->whereNumber('token');
@@ -182,6 +190,12 @@ Route::middleware(['auth:sanctum', 'admin'])->group(function () {
     Route::get('/nodes/{node}/containers', [NodeController::class, 'containers']);
     Route::get('/nodes/{node}/docker-disk', [NodeController::class, 'dockerDisk']);
     Route::post('/nodes/{node}/prune', [NodeController::class, 'prune']);
+    Route::get('/nodes/{node}/firewall', [NodeController::class, 'firewall']);
+    Route::post('/nodes/{node}/firewall/rules', [NodeController::class, 'firewallRule']);
+    Route::post('/nodes/{node}/firewall/rules/delete', [NodeController::class, 'firewallDeleteRule']);
+    Route::get('/nodes/{node}/fail2ban', [NodeController::class, 'fail2ban']);
+    Route::post('/nodes/{node}/fail2ban/unban', [NodeController::class, 'fail2banUnban']);
+    Route::post('/nodes/{node}/fail2ban/action', [NodeController::class, 'fail2banAction']);
 
     // Infrastructure providers & SSH keys
     Route::get('/infrastructure/providers', [InfrastructureController::class, 'providers']);

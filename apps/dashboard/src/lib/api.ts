@@ -39,11 +39,14 @@ import type {
   NodeRole,
   Overview,
   Paginated,
+  Passkey,
   Project,
   RuntimeTemplate,
   ScheduledTask,
   ScheduledTaskRun,
   ServerSettings,
+  FirewallStatus,
+  Fail2banStatus,
   SessionInfo,
   SslCertificate,
   LiveSslCheck,
@@ -162,7 +165,7 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
 
   if (!response.ok) {
     const data = (payload || {}) as { message?: string; errors?: Record<string, string[]>; code?: string; logs?: string };
-    if (response.status === 401 && !options.skipAuthEvent && !path.startsWith('/api/auth/login') && !path.startsWith('/api/auth/two-factor')) {
+    if (response.status === 401 && !options.skipAuthEvent && !path.startsWith('/api/auth/login') && !path.startsWith('/api/auth/two-factor') && !path.startsWith('/api/auth/passkeys/login')) {
       if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('cloud:unauthorized'));
     }
     throw new ApiError(data.message || `Request failed with status ${response.status}`, response.status, data.errors || {}, data.code, data.logs);
@@ -197,6 +200,14 @@ export const authApi = {
   disableTwoFactor: (payload: { password: string; code: string }) => apiFetch<ApiEnvelope<{ two_factor_enabled: boolean }>>('/api/auth/two-factor/disable', { method: 'POST', body: payload }),
   sessions: () => apiFetch<ApiEnvelope<SessionInfo[]>>('/api/auth/sessions').then((r) => r.data),
   revokeSession: (id: string) => apiFetch(`/api/auth/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  passkeys: () => apiFetch<ApiEnvelope<Passkey[]>>('/api/auth/passkeys').then((r) => r.data),
+  passkeyRegisterOptions: () => apiFetch<ApiEnvelope<import('@/lib/webauthn').RegistrationOptionsJson>>('/api/auth/passkeys/register/options', { method: 'POST', body: {} }).then((r) => r.data),
+  passkeyRegister: (payload: { name: string } & import('@/lib/webauthn').RegistrationCredentialJson) =>
+    apiFetch<{ data: Passkey; message: string }>('/api/auth/passkeys/register', { method: 'POST', body: payload }),
+  deletePasskey: (id: number) => apiFetch(`/api/auth/passkeys/${id}`, { method: 'DELETE' }),
+  passkeyLoginOptions: () => apiFetch<ApiEnvelope<import('@/lib/webauthn').AssertionOptionsJson>>('/api/auth/passkeys/login/options', { method: 'POST', body: {}, skipAuthEvent: true }).then((r) => r.data),
+  passkeyLogin: (payload: import('@/lib/webauthn').AssertionCredentialJson) =>
+    apiFetch<ApiEnvelope<{ two_factor_required: boolean; user?: User }>>('/api/auth/passkeys/login', { method: 'POST', body: payload, skipAuthEvent: true }).then((r) => r.data),
 };
 
 // ---- Overview / monitoring --------------------------------------------
@@ -386,7 +397,17 @@ export const nodesApi = {
   heartbeat: (id: string) => apiFetch<{ data: Node; reached: boolean; message: string }>(`/api/nodes/${id}/heartbeat`, { method: 'POST' }),
   containers: (id: string) => apiFetch<ApiEnvelope<Array<{ id: string; name: string; image: string; state: string; status: string; labels: Record<string, string>; ports: Array<{ container: number; host?: number; protocol: string }> }>>>(`/api/nodes/${id}/containers`).then((r) => r.data),
   dockerDisk: (id: string) => apiFetch<ApiEnvelope<{ images_bytes: number; containers_bytes: number; volumes_bytes: number; build_cache_bytes: number; total_bytes: number }>>(`/api/nodes/${id}/docker-disk`).then((r) => r.data),
-  prune: (id: string, all = false) => apiFetch<{ data: { reclaimed_bytes: number; images_deleted: number; containers_deleted: number; builder_reclaimed_bytes: number }; message: string }>(`/api/nodes/${id}/prune`, { method: 'POST', body: { all } }),
+  prune: (id: string, all = false, volumes = false) => apiFetch<{ data: { reclaimed_bytes: number; images_deleted: number; containers_deleted: number; builder_reclaimed_bytes: number; volumes_deleted?: number }; message: string }>(`/api/nodes/${id}/prune`, { method: 'POST', body: { all, volumes } }),
+  firewall: (id: string) => apiFetch<ApiEnvelope<FirewallStatus>>(`/api/nodes/${id}/firewall`).then((r) => r.data),
+  addFirewallRule: (id: string, payload: { action: 'allow' | 'deny'; port: number; protocol?: 'tcp' | 'udp'; from?: string | null }) =>
+    apiFetch<{ data: unknown; message: string }>(`/api/nodes/${id}/firewall/rules`, { method: 'POST', body: payload }),
+  deleteFirewallRule: (id: string, rule: string) =>
+    apiFetch<{ data: unknown; message: string }>(`/api/nodes/${id}/firewall/rules/delete`, { method: 'POST', body: { rule } }),
+  fail2ban: (id: string) => apiFetch<ApiEnvelope<Fail2banStatus>>(`/api/nodes/${id}/fail2ban`).then((r) => r.data),
+  fail2banUnban: (id: string, payload: { jail: string; ip: string }) =>
+    apiFetch<{ data: unknown; message: string }>(`/api/nodes/${id}/fail2ban/unban`, { method: 'POST', body: payload }),
+  fail2banAction: (id: string, action: 'start' | 'stop' | 'restart') =>
+    apiFetch<{ data: unknown; message: string }>(`/api/nodes/${id}/fail2ban/action`, { method: 'POST', body: { action } }),
 };
 
 // ---- Domains / Cloudflare --------------------------------------------
@@ -549,7 +570,7 @@ export const settingsApi = {
   get: () => apiFetch<ApiEnvelope<{ settings: ServerSettings; system: Record<string, unknown> }>>('/api/settings').then((r) => r.data),
   update: (payload: Record<string, unknown>) => apiFetch<{ data: { settings: ServerSettings; system: Record<string, unknown> }; message: string }>('/api/settings', { method: 'PUT', body: payload }),
   testWebhook: () => apiFetch<{ data: unknown; message: string }>('/api/settings/test-webhook', { method: 'POST' }),
-  testNotification: (channel: 'telegram' | 'discord' | 'webhook') => apiFetch<{ data: { sent: boolean; channel: string }; message: string }>('/api/settings/test-notification', { method: 'POST', body: { channel } }),
+  testNotification: (channel: 'telegram' | 'discord' | 'webhook' | 'email') => apiFetch<{ data: { sent: boolean; channel: string }; message: string }>('/api/settings/test-notification', { method: 'POST', body: { channel } }),
 };
 
 export const templatesApi = {

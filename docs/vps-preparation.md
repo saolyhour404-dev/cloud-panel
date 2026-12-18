@@ -64,9 +64,9 @@ The agent image is built from this repository. Two options:
 **A. Build on the node from a Git repo (script does it for you)**
 
 ```bash
-git clone <repo-url> /opt/cloud-panel-src
+git clone https://github.com/saolyhour404-dev/cloud-panel.git /opt/cloud-panel-src
 sudo bash /opt/cloud-panel-src/infrastructure/cloud-init/install-agent.sh \
-  --panel-repo <repo-url> \
+  --panel-repo https://github.com/saolyhour404-dev/cloud-panel.git \
   --agent-url http://<node-private-ip>:9090 \
   --token "$(openssl rand -hex 32)"
 ```

@@ -6,10 +6,12 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { toast } from 'sonner';
-import { ArrowRight, CheckCircle2, Cloud, Database, Gamepad2, LockKeyhole, Mail, Moon, Server, ShieldCheck, Sun } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Cloud, Database, Fingerprint, Gamepad2, LockKeyhole, Mail, Moon, Server, ShieldCheck, Sun } from 'lucide-react';
 import { useAuth, useTheme } from '@/components/providers';
 import { Button } from '@/components/ui/button';
 import { Field, Input, PasswordInput } from '@/components/ui/forms';
+import { authApi } from '@/lib/api';
+import { getPasskeyAssertion, passkeysSupported } from '@/lib/webauthn';
 
 const loginSchema = z.object({
   email: z.string().email('Enter a valid email address'),
@@ -23,16 +25,43 @@ type CodeValues = z.infer<typeof codeSchema>;
 
 export default function LoginPage() {
   const router = useRouter();
-  const { user, loading, login, verifyTwoFactor } = useAuth();
+  const { user, loading, login, verifyTwoFactor, refresh } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const [challenge, setChallenge] = React.useState<string | null>(null);
   const [challengeEmail, setChallengeEmail] = React.useState('');
   const [submitting, setSubmitting] = React.useState(false);
   const [formError, setFormError] = React.useState<string | null>(null);
+  const [canUsePasskey, setCanUsePasskey] = React.useState(false);
 
   React.useEffect(() => {
     if (!loading && user) router.replace('/');
   }, [loading, user, router]);
+
+  React.useEffect(() => {
+    setCanUsePasskey(passkeysSupported());
+  }, []);
+
+  const onPasskeyLogin = async () => {
+    setSubmitting(true);
+    setFormError(null);
+    try {
+      const options = await authApi.passkeyLoginOptions();
+      const assertion = await getPasskeyAssertion(options);
+      await authApi.passkeyLogin(assertion);
+      await refresh();
+      toast.success('Welcome back');
+      router.replace('/');
+    } catch (error) {
+      const name = error instanceof Error ? error.name : '';
+      if (name === 'NotAllowedError' || name === 'AbortError') {
+        setFormError('Passkey sign-in was cancelled or timed out. Try again when you are ready.');
+      } else {
+        setFormError(error instanceof Error ? error.message : 'Passkey sign-in failed. Please try again.');
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   const loginForm = useForm<LoginValues>({ resolver: zodResolver(loginSchema), defaultValues: { email: '', password: '', remember: true } });
   const codeForm = useForm<CodeValues>({ resolver: zodResolver(codeSchema), defaultValues: { code: '' } });
@@ -196,6 +225,18 @@ export default function LoginPage() {
                 <Button type="submit" size="lg" className="mt-2 w-full" loading={submitting}>
                   Sign in <ArrowRight />
                 </Button>
+                {canUsePasskey ? (
+                  <>
+                    <div className="flex items-center gap-3 py-1 text-[11px] uppercase tracking-[0.12em] text-muted-foreground/70">
+                      <span className="h-px flex-1 bg-border" />
+                      or
+                      <span className="h-px flex-1 bg-border" />
+                    </div>
+                    <Button type="button" size="lg" variant="secondary" className="w-full" disabled={submitting} onClick={() => void onPasskeyLogin()}>
+                      <Fingerprint /> Sign in with a passkey
+                    </Button>
+                  </>
+                ) : null}
               </form>
             )}
 

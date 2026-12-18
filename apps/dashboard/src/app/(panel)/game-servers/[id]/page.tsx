@@ -59,7 +59,7 @@ export default function GameServerDetailPage() {
     onError: (e) => toast.error(errorText(e)),
   });
   const reinstall = useMutation({
-    mutationFn: () => gameServersApi.reinstall(id, wipe),
+    mutationFn: (shouldWipe?: boolean) => gameServersApi.reinstall(id, shouldWipe ?? wipe),
     onSuccess: (res) => { toast.success('Reinstall started', { description: res.message }); setReinstallOpen(false); setWipe(false); refresh(); },
     onError: (e) => toast.error(errorText(e)),
   });
@@ -105,7 +105,19 @@ export default function GameServerDetailPage() {
       </div>
 
       {['installing', 'starting', 'stopping'].includes(s.status) ? <div className="flex items-center gap-3 rounded-2xl border border-accent/25 bg-accent/[0.05] px-4 py-3 text-[13px] text-accent"><RefreshCw className="size-4 animate-spin" /> {s.status === 'installing' ? 'Installing game server files and starting the container…' : `${s.status} server…`} This page updates automatically.</div> : null}
-      {s.last_error ? <div className="flex items-start gap-3 rounded-2xl border border-danger/25 bg-danger/[0.05] px-4 py-3 text-[13px] text-danger"><AlertTriangle className="mt-0.5 size-4 shrink-0" /><span className="break-words">{s.last_error}</span></div> : null}
+      {s.last_error ? (
+        <div className="flex flex-wrap items-start justify-between gap-3 rounded-2xl border border-danger/25 bg-danger/[0.05] px-4 py-3 text-[13px] text-danger">
+          <div className="flex min-w-0 flex-1 items-start gap-3">
+            <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+            <span className="break-words">{s.last_error}</span>
+          </div>
+          {s.status === 'error' ? (
+            <Button size="sm" variant="secondary" loading={reinstall.isPending} disabled={busy} onClick={() => reinstall.mutate(false)}>
+              <Wrench /> Reinstall (keep files)
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
       {s.template?.game === 'samp' ? <div className="rounded-2xl border border-border bg-surface/50 px-4 py-3 text-xs leading-relaxed text-muted-foreground"><span className="font-medium text-foreground">SA-MP note:</span> the game runtime container is running. Upload your <code className="font-mono">samp03svr</code> binaries, <code className="font-mono">server.cfg</code>, gamemodes and scripts via the Files tab or SFTP, then restart the server.</div> : null}
       {s.template?.game === 'fivem' ? <div className="rounded-2xl border border-border bg-surface/50 px-4 py-3 text-xs leading-relaxed text-muted-foreground"><span className="font-medium text-foreground">FiveM note:</span> set your Cfx.re license key in the FS_KEY variable and upload a server data directory through SFTP or the Files tab before players can connect.</div> : null}
 
@@ -206,7 +218,7 @@ export default function GameServerDetailPage() {
         <DialogContent size="sm">
           <DialogHeader><DialogTitle>Reinstall {s.name}</DialogTitle><DialogDescription>The game container and SFTP sidecar are recreated. By default the existing data volume is kept so worlds and configurations survive.</DialogDescription></DialogHeader>
           <DialogBody><label className="flex items-start gap-2.5 rounded-xl border border-danger/25 bg-danger/[0.04] p-3.5 text-[13px]"><input type="checkbox" checked={wipe} onChange={(e) => setWipe(e.target.checked)} className="mt-0.5 size-4 accent-[var(--danger)]" /><span><span className="block font-medium text-danger">Wipe all server files first</span><span className="block text-xs leading-relaxed text-muted-foreground">Deletes the data volume before reinstalling. Worlds, configs and plugins are permanently lost unless you have a backup.</span></span></label></DialogBody>
-          <DialogFooter><Button variant="ghost" onClick={() => setReinstallOpen(false)}>Cancel</Button><Button variant={wipe ? 'destructive' : 'default'} loading={reinstall.isPending} onClick={() => reinstall.mutate()}><Wrench /> {wipe ? 'Wipe & reinstall' : 'Reinstall (keep files)'}</Button></DialogFooter>
+          <DialogFooter><Button variant="ghost" onClick={() => setReinstallOpen(false)}>Cancel</Button><Button variant={wipe ? 'destructive' : 'default'} loading={reinstall.isPending} onClick={() => reinstall.mutate(wipe)}><Wrench /> {wipe ? 'Wipe & reinstall' : 'Reinstall (keep files)'}</Button></DialogFooter>
         </DialogContent>
       </Dialog>
 
