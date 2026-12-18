@@ -159,7 +159,7 @@ sudo bash install.sh
 What you'll be asked:
 
 1. **Admin email** and **admin password** — the private login for the panel. The password must be at least 12 characters with upper/lowercase letters, a number and a symbol. It is stored only as a bcrypt hash in MySQL, never in `.env`.
-2. **Panel domain (optional)** — enter your own hostname such as `panel.example.com` or `cloud.example.com` (its DNS `A` record must point to the VPS), or press Enter to use the default URL only. The panel is immediately reachable at **`https://<server-ip>:<random-port>`** with a generated self-signed IP certificate (accept the browser warning once). With a custom domain, the panel is also served at `https://<domain>` with a trusted Let's Encrypt certificate once DNS points to the VPS.
+2. **Panel domain (optional)** — enter your own hostname such as `panel.example.com` or `cloud.example.com` (its DNS `A` record must point to the VPS), or press Enter to use the default URL only. The panel is immediately reachable at **`https://<server-ip>:<random-port>`** with a generated self-signed IP certificate (accept the browser warning once). With a custom domain, **HTTPS is automatic**: Traefik requests and renews a trusted Let's Encrypt certificate via HTTP-01 (the installer triggers and verifies it immediately when DNS already points to the VPS, otherwise it is issued automatically on the first HTTPS visit once DNS is ready — no certbot or manual certificate steps).
 
 Non-interactive / scripted install:
 

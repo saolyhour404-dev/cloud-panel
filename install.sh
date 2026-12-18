@@ -735,12 +735,15 @@ EOF
 fi
 
 # Best-effort DNS hint (never blocks installation).
+DNS_POINTS_HERE=0
 if [ "${DOMAIN_CUSTOM:-1}" = "1" ] && command -v getent >/dev/null 2>&1 && [ -n "$PUBLIC_IP" ] && [ "$PUBLIC_IP" != "127.0.0.1" ]; then
   RESOLVED="$(getent ahostsv4 "$DOMAIN" 2>/dev/null | awk '{print $1}' | sort -u | tr '\n' ' ' || true)"
   if [ -z "${RESOLVED// /}" ]; then
-    warn "DNS for ${DOMAIN} does not resolve yet. https://${PUBLIC_IP}:${PANEL_PORT} works immediately; the domain certificate starts working once its A record points to ${PUBLIC_IP}."
+    warn "DNS for ${DOMAIN} does not resolve yet. https://${PUBLIC_IP}:${PANEL_PORT} works immediately; the Let's Encrypt certificate is issued automatically on the first HTTPS visit once its A record points to ${PUBLIC_IP}."
   elif ! printf '%s\n' $RESOLVED | grep -qx "$PUBLIC_IP"; then
-    warn "DNS for ${DOMAIN} resolves to [${RESOLVED% }], not ${PUBLIC_IP}. If you use a proxy/CDN or NAT this is fine; otherwise update the A record."
+    warn "DNS for ${DOMAIN} resolves to [${RESOLVED% }], not ${PUBLIC_IP}. If you use a proxy/CDN or NAT this is fine; otherwise update the A record. The Let's Encrypt certificate is issued automatically once the domain reaches this server."
+  else
+    DNS_POINTS_HERE=1
   fi
 fi
 
@@ -841,10 +844,55 @@ if [ -n "$ADMIN_PASSWORD_TO_SET" ]; then
   ok "Administrator login ready"
 fi
 
+# ---------------------------------------------------------------------------
+# Automatic HTTPS certificate for a custom panel domain
+# ---------------------------------------------------------------------------
+# Traefik issues and renews Let's Encrypt certificates automatically from the
+# router labels. Trigger issuance right away when DNS already points here and
+# wait briefly so the installer can report whether HTTPS is active.
+CERT_READY=0
+panel_cert_issuer() {
+  command -v openssl >/dev/null 2>&1 || return 0
+  timeout 8 openssl s_client -servername "$DOMAIN" -connect 127.0.0.1:443 </dev/null 2>/dev/null \
+    | openssl x509 -noout -issuer 2>/dev/null || true
+}
+panel_cert_trusted() {
+  case "$(panel_cert_issuer)" in
+    *"Let's Encrypt"*|*ZeroSSL*|*"Google Trust"*|*Buypass*|*Sectigo*|*DigiCert*|*Cloudflare*) return 0 ;;
+  esac
+  return 1
+}
+ensure_panel_certificate() {
+  [ "${DOMAIN_CUSTOM:-0}" = "1" ] || return 0
+  if [ "${DNS_POINTS_HERE:-0}" != "1" ]; then
+    warn "Let's Encrypt HTTPS for ${DOMAIN} is automatic: it will be issued on the first HTTPS visit once the domain's DNS A record points to ${PUBLIC_IP} (keep ports 80/443 open)."
+    return 0
+  fi
+  log "Requesting automatic Let's Encrypt certificate for ${DOMAIN}..."
+  # First TLS handshake with the custom SNI starts Traefik's ACME HTTP-01 flow.
+  curl -ksS --max-time 10 --resolve "${DOMAIN}:443:127.0.0.1" "https://${DOMAIN}/login" -o /dev/null >/dev/null 2>&1 || true
+  local i issuer
+  for i in $(seq 1 15); do
+    if panel_cert_trusted; then
+      issuer="$(panel_cert_issuer | sed 's/^issuer=//')"
+      CERT_READY=1
+      ok "HTTPS certificate issued for ${DOMAIN} (${issuer})"
+      return 0
+    fi
+    sleep 4
+  done
+  warn "Let's Encrypt certificate for ${DOMAIN} is still pending. It will be issued automatically on the next HTTPS visit — check that ${DOMAIN} resolves to ${PUBLIC_IP}, ports 80/443 are open, and ACME_EMAIL is not a reserved example.com address."
+}
+ensure_panel_certificate
+
 printf '\n%s%sCloud Panel is installed and running!%s\n\n' "$C_GREEN" "$C_BOLD" "$C_RESET"
 printf '  %sURL%s          https://%s:%s\n' "$C_BOLD" "$C_RESET" "$PUBLIC_IP" "$PANEL_PORT"
 if [ "$DOMAIN_CUSTOM" = "1" ]; then
-  printf '  %sDomain URL%s   https://%s  (Let\x27s Encrypt once DNS points to %s)\n' "$C_BOLD" "$C_RESET" "$DOMAIN" "$PUBLIC_IP"
+  if [ "$CERT_READY" = "1" ]; then
+    printf '  %sDomain URL%s   https://%s  (automatic HTTPS active - Let\x27s Encrypt certificate issued)\n' "$C_BOLD" "$C_RESET" "$DOMAIN"
+  else
+    printf '  %sDomain URL%s   https://%s  (automatic Let\x27s Encrypt HTTPS on first visit once DNS points to %s)\n' "$C_BOLD" "$C_RESET" "$DOMAIN" "$PUBLIC_IP"
+  fi
 else
   printf '  %sDomain URL%s   https://%s  (optional trusted HTTPS when ports 80/443 are reachable)\n' "$C_BOLD" "$C_RESET" "$DOMAIN"
 fi

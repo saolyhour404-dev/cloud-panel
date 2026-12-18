@@ -25,7 +25,7 @@ sudo bash install.sh
 Before starting:
 
 - Open inbound ports `22`, `80`, `443` and the random panel port the installer selects (or pass `--panel-port`). The installer adds UFW rules for all of them when UFW is active. Do **not** expose MySQL, Redis, the agent, the API or the WS gateway publicly.
-- A custom domain is **optional**. If you enter one (e.g. `panel.example.com`), point its DNS `A`/`AAAA` record at the VPS and keep ports 80/443 reachable for Let's Encrypt.
+- A custom domain is **optional** and gets an **automatic Let's Encrypt certificate** (issued and renewed by Traefik, no certbot). If you enter one (e.g. `panel.example.com` or `cloud.example.com`), point its DNS `A`/`AAAA` record at the VPS and keep ports 80/443 reachable for the HTTP-01 challenge.
 
 The installer prompts for:
 
@@ -71,7 +71,7 @@ What the installer does:
 3. Generates `APP_KEY`, `AGENT_TOKEN`, MySQL application password (`DB_PASSWORD`) and MySQL root password (`DB_ROOT_PASSWORD`) with `openssl rand`, and picks a random free direct HTTPS port (`PANEL_PORT`).
 4. Writes `.env` with mode `600`. The admin password is **not** saved to disk — it is passed once to the API during installation and stored only as a bcrypt hash in MySQL.
 5. Runs `docker compose up -d --build`, waits for `mysql`, `api`, `dashboard`, `ws-gateway`, `queue`, `scheduler` and `agent`, then verifies the admin login with `cloud:user`.
-6. Prints the direct `https://<server-ip>:<panel-port>` URL (and the domain URL if configured) plus management commands. The `traefik-init` container generates a self-signed certificate for the server IP, so direct HTTPS works immediately; on a custom domain Let's Encrypt is issued automatically once DNS points at the server.
+6. Prints the direct `https://<server-ip>:<panel-port>` URL (and the domain URL if configured) plus management commands. The `traefik-init` container generates a self-signed certificate for the server IP, so direct HTTPS works immediately. On a custom domain, HTTPS is automatic via Traefik + Let's Encrypt (HTTP-01, auto-renewed): when the domain's DNS already points at the server the installer triggers issuance and waits for the trusted certificate, otherwise it is issued on the first HTTPS visit once DNS points at the server — no certbot or manual certificate commands are needed.
 
 Re-running the installer is safe: an existing `.env` keeps its secrets, database and panel port. Flags you pass are applied on top (for example `--domain new.example.com`, `--email`, `--panel-port 34567`, or `--password 'NewStrong!Pass2026'` to reset the admin password).
 
